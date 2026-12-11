@@ -35,7 +35,7 @@ def printify(method, path, **kwargs):
 
 
 def _gemini(prompt, as_json):
-    model = env("GEMINI_MODEL", "gemini-2.5-flash")
+    model = env("GEMINI_MODEL", "gemini-3.5-flash")
     headers = {"x-goog-api-key": env("GEMINI_API_KEY", required=True)}
     config = {"temperature": 0.9}
     if as_json:
