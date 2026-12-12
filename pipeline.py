@@ -1,0 +1,323 @@
+"""Main automation: idea -> design (front/back/sleeves) -> Printify product -> price analysis -> (optional publish).
+
+Chalane ke liye: python pipeline.py
+Har idea products.json ke har enabled product (tee, hoodie, sweatshirt...) par banta hai.
+Har product ki asli cost Printify se padh kar price engine fees + tax + margin nikalta hai aur market range ke
+andar price lagata hai. Jo product profit ke saath bik hi nahi sakta wo delete ho jata hai (log mein 'skipped').
+"""
+import base64
+import csv
+import json
+import re
+from datetime import date
+
+import common
+import designs
+import pricing
+from catalog import find_position, load_products, resolve
+from common import ROOT, env, env_bool, env_int
+
+OUT = ROOT / "designs_out"
+PENDING = ROOT / "pending_ideas.json"
+LOG = ROOT / "products_log.csv"
+OUT.mkdir(exist_ok=True)
+designs.INBOX.mkdir(exist_ok=True)
+
+LOG_FIELDS = ["date", "slug", "product_key", "title", "printify_product_id", "status", "price_min", "price_max",
+              "cost_max", "profit_min", "margin_min", "positions", "note", "pin_title", "pin_description"]
+
+
+# ---------- helpers ----------
+def slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:50] or "design"
+
+
+def load_pending():
+    return json.loads(PENDING.read_text(encoding="utf-8")) if PENDING.exists() else []
+
+
+def save_pending(items):
+    PENDING.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def past_titles():
+    if not LOG.exists():
+        return []
+    with LOG.open(encoding="utf-8") as f:
+        return [row.get("title", "") for row in csv.DictReader(f)]
+
+
+def log_row(row):
+    if LOG.exists():  # purana format ho to side mein rakh do, naya header banao
+        with LOG.open(encoding="utf-8") as f:
+            header = f.readline().strip().split(",")
+        if header != LOG_FIELDS:
+            LOG.rename(LOG.with_name(f"products_log_old_{date.today().isoformat()}.csv"))
+    new = not LOG.exists()
+    with LOG.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
+        if new:
+            w.writeheader()
+        w.writerow({k: row.get(k, "") for k in LOG_FIELDS})
+
+
+# ---------- 1. ideas + listing text ----------
+def generate_ideas(n, avoid):
+    niche = env("NICHE", "funny coffee lovers")
+    prompt = f"""You are an Etsy print-on-demand merch strategist. Today is {date.today():%d %B %Y}.
+Niche: {niche}
+Create {n} ORIGINAL apparel design ideas that fit this niche and any upcoming season/occasion.
+
+Hard rules:
+- NO brand names, trademarks, celebrities, movie/TV/game/song references or famous quotes.
+- slogan: max 6 words, original, easy to read.
+- art_prompt: a bold, simple illustration to go with the slogan. NO text or letters in the art. Flat vector style, centered, plain white background.
+- back_text: 2-5 words for the back print (or empty string).
+- sleeve_text: 1-3 words for a sleeve print (or empty string).
+- title: Etsy SEO title, max 110 characters, natural keywords, no keyword stuffing, do not name the garment type.
+- tags: exactly 13 tags, each max 20 characters.
+- description: 120-180 words, friendly, mention gift ideas. Do not claim specific fabric/material details.
+- pin_title (max 90 chars) and pin_description (max 400 chars) for Pinterest.
+
+Avoid ideas similar to these already used: {avoid[:40]}
+
+Return a JSON list of objects with keys:
+slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title, pin_description"""
+    ideas = common.gemini_json(prompt)
+    if isinstance(ideas, dict):
+        ideas = ideas.get("ideas", [])
+    cleaned = []
+    for i in ideas:
+        if not isinstance(i, dict) or not all(i.get(k) for k in ("slogan", "art_prompt", "title", "description")):
+            continue  # adhoora idea chhod do
+        tags, seen = [], set()
+        for t in i.get("tags", []):
+            t = str(t).strip()[:20]
+            if t and t.lower() not in seen:
+                seen.add(t.lower())
+                tags.append(t)
+        i["tags"] = tags[:13]
+        i["title"] = str(i["title"]).strip()[:140]
+        i["slug"] = slugify(i["slogan"])
+        i["done"] = []
+        cleaned.append(i)
+    return cleaned[:n]
+
+
+# ---------- 2. Printify ----------
+def upload_image(path):
+    data = base64.b64encode(path.read_bytes()).decode()
+    return common.printify("POST", "/uploads/images.json", json={"file_name": path.name, "contents": data})["id"]
+
+
+def print_areas(variant_ids, images):
+    placeholders = [
+        {"position": pos, "images": [{"id": iid, "x": 0.5, "y": 0.5, "scale": 1, "angle": 0}]}
+        for pos, iid in images.items()
+    ]
+    return [{"variant_ids": variant_ids, "placeholders": placeholders}]
+
+
+def product_title(idea, prod):
+    label = prod["label"]
+    base = idea["title"]
+    if label.lower() in base.lower():
+        return base[:140]
+    return f"{base[:140 - len(label) - 3].rstrip()} | {label}"
+
+
+def shop_id():
+    return env("PRINTIFY_SHOP_ID", required=True)
+
+
+def create_product(idea, prod, res, images, provisional_price):
+    price = int(round(provisional_price * 100))
+    body = {
+        "title": product_title(idea, prod),
+        "description": idea["description"],
+        "tags": idea["tags"],
+        "blueprint_id": int(res["blueprint_id"]),
+        "print_provider_id": int(res["provider_id"]),
+        "variants": [{"id": v, "price": price, "is_enabled": True} for v in res["variant_ids"]],
+        "print_areas": print_areas(res["variant_ids"], images),
+    }
+    return common.printify("POST", f"/shops/{shop_id()}/products.json", json=body)
+
+
+def publish_product(product_id):
+    flags = {k: True for k in ("title", "description", "images", "variants", "tags", "keyfeatures", "shipping_template")}
+    common.printify("POST", f"/shops/{shop_id()}/products/{product_id}/publish.json", json=flags)
+
+
+# ---------- 3. price analysis ----------
+def analyze_variants(variants, res, market, f):
+    """Har enabled variant ki asli cost se price. Returns (decisions{id: decision}, cost_known)."""
+    decisions, cost_known = {}, True
+    cache = {}
+    for v in variants:
+        if not v.get("is_enabled"):
+            continue
+        cents = v.get("cost")
+        if not cents:
+            cost_known = False
+            continue
+        cost = cents / 100.0
+        if cost not in cache:
+            cache[cost] = pricing.decide_price(cost, res["shipping_usd"], market, f,
+                                               position=common.env_float("PRICE_POSITION", 0.92))
+            cache[cost]["cost"] = cost
+        decisions[v["id"]] = cache[cost]
+    return decisions, cost_known
+
+
+def apply_prices(product, decisions):
+    """Viable variants ko price do, baaki disable karo."""
+    variants = []
+    for v in product["variants"]:
+        d = decisions.get(v["id"])
+        if d and d["viable"]:
+            variants.append({"id": v["id"], "price": int(round(d["price"] * 100)), "is_enabled": True})
+        else:
+            variants.append({"id": v["id"], "price": v.get("price", 1999), "is_enabled": False})
+    return common.printify("PUT", f"/shops/{shop_id()}/products/{product['id']}.json", json={"variants": variants})
+
+
+def make_product(idea, art, prod, res, niche, f):
+    """Ek idea ko ek product type par banao. Returns log row."""
+    color = designs.text_color_for(prod["colors"])
+    wanted = [p for p in prod.get("positions", ["front"]) if p in res["positions"]]
+    if "front" not in wanted:
+        wanted.insert(0, "front")
+
+    images, shown = {}, []
+    for pos in wanted:
+        api_name, size = res["positions"][pos]
+        img = designs.compose_position(pos, idea, art, tuple(size), color)
+        if img is None:
+            continue
+        path = designs.save_png(img, OUT / f"{idea['slug']}_{prod['key']}_{pos}.png")
+        images[api_name] = upload_image(path)
+        shown.append(pos)
+    if not any(find_position([k], "front") for k in images):
+        raise RuntimeError("front design nahi ban paya")
+
+    market, msrc = pricing.market_range(prod, niche)
+    product = create_product(idea, prod, res, images, market["typical"])
+    pid = product["id"]
+    decisions, cost_known = analyze_variants(product["variants"], res, market, f)
+    note = f"market {msrc}: ${market['low']:.0f}-${market['typical']:.0f}-${market['high']:.0f}; ship ${res['shipping_usd']:.2f} ({res['shipping_source']})"
+
+    viable = [d for d in decisions.values() if d["viable"]]
+    if cost_known and decisions and not viable and len(shown) > 1:
+        # extra print areas (back/sleeves) ki wajah se mehnga ho gaya: sirf front par try karo
+        front_name = next(k for k in images if find_position([k], "front"))
+        updated = common.printify("PUT", f"/shops/{shop_id()}/products/{pid}.json",
+                                  json={"print_areas": print_areas(res["variant_ids"], {front_name: images[front_name]})})
+        product = updated if updated.get("variants") else common.printify("GET", f"/shops/{shop_id()}/products/{pid}.json")
+        product.setdefault("id", pid)
+        decisions, cost_known = analyze_variants(product["variants"], res, market, f)
+        viable = [d for d in decisions.values() if d["viable"]]
+        shown = ["front"]
+        note += "; extra prints hata diye (mehnge the)"
+
+    row = {"date": date.today().isoformat(), "slug": idea["slug"], "product_key": prod["key"],
+           "title": product_title(idea, prod), "printify_product_id": pid, "positions": "+".join(shown),
+           "pin_title": idea.get("pin_title", ""), "pin_description": idea.get("pin_description", "")}
+
+    if not cost_known:
+        row.update(status="draft_cost_unknown", note=note + "; Printify ne cost nahi di, price check nahi hua (provisional price)")
+        return row
+    if not viable:
+        reasons = sorted({d["reason"] for d in decisions.values() if d["reason"]})
+        common.printify("DELETE", f"/shops/{shop_id()}/products/{pid}.json")
+        row.update(status="skipped_not_viable", printify_product_id="", note=note + "; " + "; ".join(reasons))
+        return row
+
+    product.setdefault("id", pid)
+    apply_prices(product, decisions)
+    prices = [d["price"] for d in viable]
+    row.update(status="draft", price_min=min(prices), price_max=max(prices),
+               cost_max=max(d["cost"] for d in viable), profit_min=min(d["profit"] for d in viable),
+               margin_min=min(d["margin"] for d in viable))
+    disabled = len(decisions) - len(viable)
+    if disabled:
+        note += f"; {disabled} variant band (unme profit nahi)"
+    if env_bool("AUTO_PUBLISH", False):
+        publish_product(pid)
+        row["status"] = "published"
+    row["note"] = note
+    return row
+
+
+# ---------- main ----------
+def main():
+    n_ideas = env_int("ITEMS_PER_RUN", 2)
+    max_products = env_int("MAX_PRODUCTS_PER_RUN", 10)
+    niche = env("NICHE", "funny coffee lovers")
+    f = pricing.fees()
+
+    resolved = {}
+    for prod in load_products():
+        try:
+            resolved[prod["key"]] = (prod, resolve(prod))
+            r = resolved[prod["key"]][1]
+            print(f"[{prod['key']}] blueprint {r['blueprint_id']} / provider {r['provider_id']} ({r['provider_title']}), "
+                  f"positions: {', '.join(r['positions'])}")
+        except Exception as e:
+            print(f"[{prod['key']}] SKIP: {e}")
+    if not resolved:
+        raise SystemExit("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
+
+    pending = load_pending()
+    if len(pending) < n_ideas:
+        avoid = past_titles() + [p["title"] for p in pending]
+        try:
+            pending += generate_ideas(n_ideas - len(pending), avoid)
+            save_pending(pending)
+        except Exception as e:  # Gemini busy ho to bhi purane pending items chalte rahein
+            print(f"Idea generation fail: {e}")
+            if not pending:
+                raise SystemExit("Aaj koi idea nahi bana. Agle run mein dobara try hoga.")
+
+    made, ideas_used, remaining = 0, 0, []
+    for idea in pending:
+        idea.setdefault("done", [])
+        todo = [k for k in resolved if k not in idea["done"]]
+        if not todo:
+            continue
+        if ideas_used >= n_ideas or made >= max_products:
+            remaining.append(idea)
+            continue
+        ideas_used += 1
+        print(f"\n> {idea['slogan']}")
+        try:
+            art = designs.build_art(idea)
+        except Exception as e:
+            print(f"  art FAIL: {e}")
+            remaining.append(idea)
+            continue
+        if art is None:
+            print(f"  Image nahi mili. Is prompt se image banao aur designs_inbox/{idea['slug']}.png naam se rakho:\n  {idea['art_prompt']}")
+            remaining.append(idea)
+            continue
+        for key in todo:
+            if made >= max_products:
+                break
+            prod, res = resolved[key]
+            try:
+                row = make_product(idea, art, prod, res, niche, f)
+                log_row(row)
+                idea["done"].append(key)
+                made += row["status"] != "skipped_not_viable"
+                extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
+                print(f"  [{key}] {row['status']}{extra} | {row['note']}")
+            except Exception as e:  # ek product fail ho to baaki chalte rahein
+                print(f"  [{key}] FAIL: {e}")
+        if [k for k in resolved if k not in idea["done"]]:
+            remaining.append(idea)
+    save_pending(remaining)
+    print(f"\nKhatam: {made} product ban gaye, {len(remaining)} idea pending.")
+
+
+if __name__ == "__main__":
+    main()

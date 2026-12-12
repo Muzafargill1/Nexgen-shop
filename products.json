@@ -1,0 +1,75 @@
+{
+  "_help": "Naya product jodne ke liye ek block copy karo. title_has = blueprint ke naam mein ye sab words hone chahiye, title_not = ye words nahi hone chahiye. blueprint_id/provider_id khali (null) chhodo to system khud dhoond leta hai. positions = jahan print chahiye (jo product support nahi karta wo khud hat jata hai). market = Etsy par aam selling price (USD) ka andaza; MARKET_RESEARCH=true ho to Gemini search se khud update hota hai.",
+  "products": [
+    {
+      "key": "tee",
+      "enabled": true,
+      "label": "T-Shirt",
+      "blueprint_id": null,
+      "provider_id": null,
+      "title_has": ["jersey", "short sleeve", "tee"],
+      "title_not": ["youth", "kids", "toddler", "women", "aop", "baby", "tall"],
+      "colors": ["Black"],
+      "sizes": ["S", "M", "L", "XL", "2XL"],
+      "positions": ["front", "back"],
+      "shipping_usd": 5.0,
+      "market": {"low": 19.99, "typical": 26.0, "high": 34.0}
+    },
+    {
+      "key": "hoodie",
+      "enabled": true,
+      "label": "Hoodie",
+      "blueprint_id": 77,
+      "provider_id": 99,
+      "title_has": ["heavy blend", "hooded sweatshirt"],
+      "title_not": ["youth", "kids", "toddler", "women", "aop", "full zip", "zip"],
+      "colors": ["Black"],
+      "sizes": ["S", "M", "L", "XL", "2XL"],
+      "positions": ["front", "back", "left_sleeve", "right_sleeve"],
+      "shipping_usd": 9.0,
+      "market": {"low": 34.99, "typical": 44.0, "high": 58.0}
+    },
+    {
+      "key": "sweatshirt",
+      "enabled": true,
+      "label": "Sweatshirt",
+      "blueprint_id": null,
+      "provider_id": null,
+      "title_has": ["heavy blend", "crewneck sweatshirt"],
+      "title_not": ["youth", "kids", "toddler", "women", "aop", "tie"],
+      "colors": ["Black"],
+      "sizes": ["S", "M", "L", "XL", "2XL"],
+      "positions": ["front", "back", "left_sleeve", "right_sleeve"],
+      "shipping_usd": 8.0,
+      "market": {"low": 29.99, "typical": 38.0, "high": 50.0}
+    },
+    {
+      "key": "gildan_tee",
+      "enabled": false,
+      "label": "T-Shirt",
+      "blueprint_id": null,
+      "provider_id": null,
+      "title_has": ["heavy cotton", "tee"],
+      "title_not": ["youth", "kids", "toddler", "women", "aop", "long sleeve", "tall"],
+      "colors": ["Black"],
+      "sizes": ["S", "M", "L", "XL", "2XL"],
+      "positions": ["front", "back"],
+      "shipping_usd": 5.0,
+      "market": {"low": 19.99, "typical": 25.0, "high": 32.0}
+    },
+    {
+      "key": "longsleeve",
+      "enabled": false,
+      "label": "Long Sleeve Shirt",
+      "blueprint_id": null,
+      "provider_id": null,
+      "title_has": ["long sleeve", "tee"],
+      "title_not": ["youth", "kids", "toddler", "women", "aop"],
+      "colors": ["Black"],
+      "sizes": ["S", "M", "L", "XL", "2XL"],
+      "positions": ["front", "back", "left_sleeve", "right_sleeve"],
+      "shipping_usd": 6.0,
+      "market": {"low": 24.99, "typical": 31.0, "high": 40.0}
+    }
+  ]
+}

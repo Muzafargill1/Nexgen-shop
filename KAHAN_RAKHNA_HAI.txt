@@ -1,0 +1,8 @@
+Saari files repo ke main folder (root) mein rakho, sirf ye 3 alag hain:
+
+autopilot.yml    ->  .github/workflows/autopilot.yml
+test_system.py   ->  tests/test_system.py
+gitignore.txt    ->  .gitignore   (naam badal kar)
+
+GitHub mein naam likhte waqt '/' likhne se folder khud ban jata hai.
+Purani README_MOBILE.md aur README_MOBILE (1).md delete kar do.

@@ -1,0 +1,144 @@
+"""Shared helpers: settings, Printify API, Gemini API (retry + fallback), Etsy read-only API."""
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()  # local .env (secrets)
+load_dotenv(Path(__file__).parent / "settings.env")  # non-secret settings
+
+ROOT = Path(__file__).parent
+PRINTIFY_BASE = "https://api.printify.com/v1"
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+# ---------- settings ----------
+def env(name, default=None, required=False):
+    value = os.getenv(name) or default
+    if required and not value:
+        raise SystemExit(f"'{name}' set karo (GitHub Secrets ya settings.env mein).")
+    return value
+
+
+def env_float(name, default):
+    try:
+        return float(env(name, str(default)))
+    except ValueError:
+        return float(default)
+
+
+def env_int(name, default):
+    try:
+        return int(float(env(name, str(default))))
+    except ValueError:
+        return int(default)
+
+
+def env_bool(name, default=False):
+    return str(env(name, str(default))).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+# ---------- Printify ----------
+def printify(method, path, **kwargs):
+    headers = {
+        "Authorization": f"Bearer {env('PRINTIFY_TOKEN', required=True)}",
+        "Content-Type": "application/json",
+        "User-Agent": "pod-autopilot",
+    }
+    last = ""
+    for attempt in range(4):
+        r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
+        if r.status_code == 429 or r.status_code >= 500:  # rate limit / server hiccup
+            last = f"{r.status_code}: {r.text[:300]}"
+            time.sleep(5 * (attempt + 1))
+            continue
+        if r.status_code >= 400:
+            raise RuntimeError(f"Printify error {r.status_code}: {r.text[:600]}")
+        try:
+            return r.json() if r.text else {}
+        except ValueError:
+            return {}
+    raise RuntimeError(f"Printify abhi available nahi: {last}")
+
+
+# ---------- Gemini ----------
+def extract_json(text):
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        m = re.search(r"(\[.*\]|\{.*\})", text, re.S)
+        if not m:
+            raise
+        return json.loads(m.group(1))
+
+
+def _gemini(prompt, as_json, search=False):
+    # 3.5 Flash-Lite mein temperature/top_p/top_k support nahi, isliye bheje hi nahi jaate.
+    primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    headers = {"x-goog-api-key": env("GEMINI_API_KEY", required=True)}
+    last_error = "unknown error"
+    for attempt in range(7):
+        model = primary if attempt < 4 else fallback  # pehle 4 try main model, phir fallback
+        body = {"contents": [{"parts": [{"text": prompt}]}]}
+        if search:
+            body["tools"] = [{"google_search": {}}]
+        elif as_json:
+            body["generationConfig"] = {"responseMimeType": "application/json"}
+        try:
+            r = requests.post(f"{GEMINI_BASE}/{model}:generateContent", headers=headers, json=body, timeout=120)
+        except requests.RequestException as e:
+            last_error = f"network error: {e}"
+            time.sleep(10 * (attempt + 1))
+            continue
+        if r.status_code == 400 and search:  # model search tool support nahi karta: bina search ke try
+            search = False
+            last_error = "search tool unsupported"
+            continue
+        if r.status_code in (429, 500, 502, 503, 504):  # rate limit / high demand
+            last_error = f"{model} {r.status_code}: {r.text[:200]}"
+            time.sleep(min(15 * (attempt + 1), 90))
+            continue
+        if r.status_code >= 400:
+            raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:500]}")
+        data = r.json()
+        try:
+            parts = data["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        except (KeyError, IndexError, TypeError):
+            last_error = f"{model}: khali/blocked response: {str(data)[:200]}"
+            time.sleep(5)
+            continue
+        if as_json:
+            try:
+                return extract_json(text)
+            except json.JSONDecodeError:
+                last_error = f"{model}: JSON galat aaya"
+                continue
+        return text.strip()
+    raise RuntimeError(f"Gemini abhi available nahi: {last_error}")
+
+
+def gemini_json(prompt, search=False):
+    return _gemini(prompt, True, search)
+
+
+def gemini_text(prompt, search=False):
+    return _gemini(prompt, False, search)
+
+
+# ---------- Etsy (read only, optional) ----------
+def etsy_get(path, params=None):
+    key = env("ETSY_API_KEY")
+    if not key:
+        raise RuntimeError("ETSY_API_KEY set nahi hai")
+    r = requests.get("https://openapi.etsy.com/v3/application" + path, headers={"x-api-key": key},
+                     params=params or {}, timeout=60)
+    if r.status_code >= 400:
+        raise RuntimeError(f"Etsy error {r.status_code}: {r.text[:300]}")
+    return r.json()
