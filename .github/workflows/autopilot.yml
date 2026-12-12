@@ -1,4 +1,3 @@
-#trigger workflow
 name: autopilot
 
 on:
@@ -7,21 +6,39 @@ on:
   workflow_dispatch:
     inputs:
       catalog_args:
-        description: "Khali chhodo = normal run. Ya likho: shops | blueprints t-shirt | providers 6 | variants 6 29"
+        description: "Khali chhodo = normal run. Ya likho: shops | blueprints hoodie | providers 77 | variants 77 99"
         required: false
         default: ""
+      only_report:
+        description: "true = sirf sales report (naye products nahi banenge)"
+        required: false
+        default: "false"
 
 permissions:
   contents: write
 
+concurrency:
+  group: autopilot
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PRINTIFY_TOKEN: ${{ secrets.PRINTIFY_TOKEN }}
       PRINTIFY_SHOP_ID: ${{ secrets.PRINTIFY_SHOP_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ETSY_API_KEY: ${{ secrets.ETSY_API_KEY }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASS: ${{ secrets.SMTP_PASS }}
+      REPORT_EMAIL_TO: ${{ secrets.REPORT_EMAIL_TO }}
+      CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
+      CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+      PINTEREST_ACCESS_TOKEN: ${{ secrets.PINTEREST_ACCESS_TOKEN }}
+      PINTEREST_REFRESH_TOKEN: ${{ secrets.PINTEREST_REFRESH_TOKEN }}
+      PINTEREST_APP_ID: ${{ secrets.PINTEREST_APP_ID }}
+      PINTEREST_APP_SECRET: ${{ secrets.PINTEREST_APP_SECRET }}
       CATALOG_ARGS: ${{ github.event.inputs.catalog_args }}
     steps:
       - uses: actions/checkout@v4
@@ -29,16 +46,39 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: Install font
+        run: sudo apt-get install -y fonts-dejavu-core
+      - name: Self test (offline)
+        run: python -m unittest discover -s tests
       - name: Printify catalog lookup
         if: ${{ github.event.inputs.catalog_args != '' }}
         run: python find_catalog.py $CATALOG_ARGS
       - name: Run autopilot
-        if: ${{ github.event.inputs.catalog_args == '' }}
+        if: ${{ github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
         run: python pipeline.py
+      - name: Flop fixer (5 din mein sale nahi -> title/price/band)
+        if: ${{ always() && github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
+        run: python flops.py
+      - name: Pinterest pins
+        if: ${{ always() && github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
+        run: python pinterest.py
+      - name: Sales report
+        if: ${{ always() && github.event.inputs.catalog_args == '' }}
+        run: python analyze.py
       - name: Save logs
         if: ${{ always() && github.event.inputs.catalog_args == '' }}
         run: |
           git config user.name "autopilot"
           git config user.email "autopilot@users.noreply.github.com"
           git add -A
-          git diff --cached --quiet || (git commit -m "update logs" && git push)
+          if git diff --cached --quiet; then
+            echo "Koi change nahi"
+            exit 0
+          fi
+          git commit -m "update logs"
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin main && git push && exit 0
+            sleep 5
+          done
+          echo "Push 3 baar fail hua"
+          exit 1
