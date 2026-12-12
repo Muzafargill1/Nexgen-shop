@@ -1,97 +1,45 @@
-# POD Autopilot (Printify + Etsy)
+# POD Autopilot v2 (Printify + Etsy, Pakistan payout via Payoneer)
 
-Ye kya karta hai:
-- AI se naye design ideas + slogan + Etsy title/tags/description banata hai
-- Free image generator se design banata hai (ya aap khud image dalo)
-- Design ko print-ready PNG banata hai, Printify par upload karke product banata hai
-- Pinterest ke liye caption likh ke `products_log.csv` mein save karta hai
-- Customer message ka AI draft reply deta hai (`reply_helper.py`)
+## Ye kya karta hai (roz 11:00 PKT par, GitHub Actions se, free)
+1. **Idea + listing text:** Gemini (3.5 Flash-Lite) niche ke hisaab se original slogan, title, 13 tags, description banata hai.
+2. **Design:** free AI art + front / back / sleeve ka text. Har print area ka size Printify se khud padhta hai.
+3. **Product types:** `products.json` ke har enabled product par (T-shirt, Hoodie, Sweatshirt...). Blueprint/provider ID khud dhoondta hai.
+4. **Price engine:** Printify se asli cost padhta hai, phir Etsy fees (6.5% + 6.5% + $0.30 + $0.20), Payoneer, refund buffer aur tax kaat kar profit nikalta hai. Price market ke typical price ke aas-paas rakhta hai aur market ki upar hadd se kabhi zyada nahi. Jo size/product profit ke saath nahi bik sakta wo band ya delete ho jata hai.
+5. **Sales report:** `reports/report_latest.md` mein har product ki problem: publish nahi hua, views kam, views par sale nahi, price zyada, order on-hold. Saath mein Hinglish action plan.
 
-Ye kya NAHI karta (aapko manually karna hoga):
-- Etsy/Payoneer/Printify accounts banana
-- Customer ko reply bhejna (sirf draft milta hai)
-- Pinterest par post karna (caption ready milta hai)
+6. **Flop fixer (`flops.py`):** Etsy par live product par 5 din mein ek bhi sale nahi: pehle naya title + tags (Etsy par re-publish), 5 din baad price 10% kam (profit floor se neeche kabhi nahi), 5 din baad listing unpublish. Jis product par ek order aa gaya use ye chhoota nahi. Printify data na mile to kuch nahi chhedta. Har action `flop_log.csv` aur report mein aata hai. Photo badalna Printify API se bharosemand nahi, isliye report mein "photo badlo" ki salaah aati hai; Printify mein naya mockup default karke "Publish" dabana padega.
+7. **Pinterest (`pinterest.py`):** live Etsy products ke mockup + Etsy link ke saath roz `PINS_PER_RUN` pins; har product max 3 baar, 14 din ke gap se, naye angle ke text ke saath.
 
-Dhyan do: ye code maine bina internet wale environment mein likha hai, live Printify/Gemini par test nahi hua.
-Pehle `ITEMS_PER_RUN=1` aur `AUTO_PUBLISH=false` ke saath chalao. Agar koi error aaye to poora error message mujhe bhej do, main fix kar dunga.
+## Setup (ek baar)
+GitHub repo > Settings > Secrets and variables > Actions > New repository secret:
 
----
+| Secret | Zaroori? | Kahan se |
+|---|---|---|
+| PRINTIFY_TOKEN | haan | Printify > Account > Connections > API token |
+| PRINTIFY_SHOP_ID | haan | Actions mein `find_catalog.py shops` chalao (catalog_args = `shops`) |
+| GEMINI_API_KEY | haan | aistudio.google.com |
+| ETSY_API_KEY | optional | developers.etsy.com par app banao; jo `x-api-key` format wahan dikhe wahi paste karo |
+| SMTP_USER, SMTP_PASS, REPORT_EMAIL_TO | optional | Gmail address + Gmail "App Password" |
+| CALLMEBOT_PHONE, CALLMEBOT_APIKEY | optional | callmebot.com se free WhatsApp key (sirf apne number par alert) |
+| PINTEREST_ACCESS_TOKEN (ya PINTEREST_REFRESH_TOKEN + PINTEREST_APP_ID + PINTEREST_APP_SECRET) | Pinterest ke liye | developers.pinterest.com par app banao. Refresh token wala tareeqa behtar hai, kyunki access token jaldi expire hota hai |
 
-## Step 1: Accounts (ek baar)
-1. **Payoneer** account banao (Pakistan se Etsy Payments ke liye zaroori).
-2. **Etsy** par shop kholo, Payoneer se payments connect karo.
-3. **Printify** account banao (free plan chalega).
-4. Printify mein: My Stores > Add new store > **Etsy** > Connect. Etsy login allow karo.
+**Pinterest dhyan:** shuru mein "Trial access" milti hai, jismein pins sirf aapko dikhte hain. Sabko dikhne ke liye Pinterest se "Standard access" ki approval leni padti hai. Phir `settings.env` mein `PINTEREST_BOARD_ID` aur `PINTEREST_ENABLED=true` karo.
 
-## Step 2: Keys
-- **Printify token:** Printify > Account/Settings > Connections (API section) > Generate token. Menu ka naam thoda alag ho sakta hai.
-- **Gemini key (free):** aistudio.google.com par Google login karke "Get API key". Free tier ki rate limits hoti hain, isliye script thoda ruk ruk ke chalti hai.
+Phir `settings.env` mein `NICHE`, `TAX_PCT_ON_PROFIT` (accountant se poochho) aur chahiye to `ETSY_SHOP_ID`, `NOTIFY=true` set karo.
 
-## Step 3: Computer par setup
-1. Python 3.10+ install karo (python.org).
-2. Is folder mein terminal kholo:
-   ```
-   pip install -r requirements.txt
-   ```
-3. (Optional, background removal behtar) `pip install "rembg[cpu]"`
-4. `.env.example` ki copy banao aur naam rakho `.env`, phir keys bharo.
+## Files badalne ka tareeqa
+Is folder ki saari files repo mein replace karo. `autopilot.yml` ko `.github/workflows/` mein rakhna hai. Purani `README_MOBILE*.md` delete kar do.
 
-## Step 4: Printify IDs nikalo
-```
-python find_catalog.py shops
-python find_catalog.py blueprints "t-shirt"
-python find_catalog.py providers BLUEPRINT_ID
-python find_catalog.py variants BLUEPRINT_ID PROVIDER_ID
-```
-- `shops` se **PRINTIFY_SHOP_ID** (Etsy wali shop ka ID) lo.
-- Ek t-shirt blueprint aur uska print provider chuno (quality aur shipping time Printify site par dekh lo), unke IDs `.env` mein daalo.
-- `variants` se dekho ki colour/size ke naam kya hain (jaise `Black / S`) aur `COLORS`, `SIZES` usi hisaab se likho.
-- `PRICE_USD` ko Printify ki cost + Etsy/Payoneer fees + profit ke hisaab se set karo. Pehle ek product ki cost dekh lo, warna loss ho sakta hai.
+## Naya product (jaise mug, cap) jodna
+`products.json` mein ek block copy karo: `key`, `label`, `title_has` (naam ke words), `colors`, `sizes`, `positions`, `market` (aam Etsy price) bharo. Blueprint/provider khali chhodo. Phir `settings.env` mein `PRODUCT_KEYS` khali rakho. Dhyan: mug/cap jaise products ke positions alag hote hain; jo position product mein nahi hota wo khud hat jata hai.
 
-## Step 5: Pehla test run
-1. `.env` mein: `ITEMS_PER_RUN=1`, `AUTO_PUBLISH=false`
-2. `python pipeline.py`
-3. Printify dashboard > Products mein draft product dekho. Mockup, design ki quality, text ki spelling check karo.
-4. Theek lage to Printify se Etsy par **Publish** karo.
-5. Etsy par listing kholo aur check karo:
-   - **Tags** aaye ya nahi (agar nahi aaye to manually daalo)
-   - **AI disclosure**: Etsy ki creativity/AI policy padho aur listing mein sahi option select karo
-   - Shipping/processing settings
+## Pehla run kaise karein
+1. Actions > autopilot > Run workflow > `catalog_args` mein `blueprints hoodie` (check) ya khali chhodo.
+2. `AUTO_PUBLISH=false` se shuru karo. Printify mein drafts dekho, mockups theek lagein to `true` karo.
 
-Design text image par chahiye to koi free font (Google Fonts se `.ttf`) download karke `FONT_PATH` mein path daalo.
-
-AI image tools kabhi kabhi kharab ya low quality image dete hain. Agar `IMAGE_PROVIDER=pollinations` kaam na kare ya quality kharab ho to `IMAGE_PROVIDER=manual` karo: script aapko prompt print karegi, aap kisi bhi free tool se image banake `designs_inbox/<slug>.png` naam se rakho, aur script agle run mein use utha lega.
-
-## Step 6: Orders automatic
-- Printify mein Etsy store ke order settings mein **automatic order submission** on rakho (setting ka exact naam/jagah Printify ke UI mein check karo), taaki Etsy order aate hi production shuru ho.
-- Printify ke paas aapka payment method (card/wallet) hona chahiye, kyunki production cost wahi se kategi.
-
-## Step 7: Customer messages
-- Etsy mein **Saved replies** aur **Auto-reply** set karo (processing time, tracking, returns).
-- Jab koi message aaye: `python reply_helper.py` chalao, message paste karo, draft lo, padho, Etsy mein bhejo.
-- `shop_policies.txt` mein apni asli policy likho. Draft sirf utna hi promise karega.
-- Jahan draft mein `NEEDS HUMAN:` likha ho, woh aap khud handle karo (refund, gussa, legal baat).
-
-## Step 8: Marketing (Pinterest)
-- Free Pinterest business account banao.
-- `products_log.csv` mein har product ka `pin_title` aur `pin_description` milega. Printify/Etsy ke mockup images ke saath pin banao, link mein Etsy listing ka URL daalo.
-- Pinterest ke bulk upload ya scheduling features use kar sakte ho. Fully automatic Pinterest API ke liye alag approval lagti hai, wo baad mein dekhenge.
-
-## Step 9: Roz automatic chalana
-- **Windows:** Task Scheduler > Create Basic Task > roz ek baar `python pipeline.py` (Start in: ye folder).
-- **Mac/Linux:** `crontab -e` mein `0 10 * * * cd /path/to/pod_autopilot && python pipeline.py`
-- Computer ON hona chahiye. Agar nahi to GitHub Actions jaisa free scheduler ek option hai, lekin keys ko code mein kabhi mat daalo (secrets use karo). Chahiye to main uska setup bana dunga.
-
-## Safety rules
-- Pehle 1-2 hafte `AUTO_PUBLISH=false` rakho aur har design khud dekho.
-- Kisi aur ka design, brand, character, celebrity ya quote use mat karo. Script prompt mein manaa karti hai, lekin final jimmedari aapki hai.
-- Ek din mein bahut zyada listings mat daalo, 3-5 se shuru karo.
-- Etsy aur Printify ki policies badalti rehti hain, time time par padhte raho.
-
-## Files
-- `pipeline.py` main automation
-- `find_catalog.py` Printify IDs dhoondhne ke liye
-- `reply_helper.py` customer reply drafts
-- `shop_policies.txt` apni policies
-- `products_log.csv` (run ke baad banegi) products + Pinterest captions
-- `pending_ideas.json` (run ke baad banegi) adhoore ideas
+## Jo ho SAKTA hai aur jo NAHI
+- **Abandoned cart par WhatsApp/email: Etsy se mumkin nahi.** Etsy sellers ko cart-chhodne waalon ka naam/email/number nahi deta, aur Etsy ke rules buyers ko Etsy ke bahar contact karne se rokte hain. Etsy ke andar "targeted offers" jaisa built-in feature dhoondo (Shop Manager > Marketing). Ye cheez sirf apni khud ki website (Shopify/WooCommerce) par mumkin hai.
+- **Customer se baat:** `reply_helper.py` draft banata hai, bhejna aap karte ho (Etsy API se auto reply allowed nahi).
+- Sales stats ke liye Etsy API key chahiye. Bina key ke bhi Printify ke orders aur publish status ka report banta hai.
+- Print area jitne zyada, Printify cost utni zyada. Engine pehle sab areas try karta hai, mehnga ho to sirf front par aa jata hai.
+- Ye sab **live Printify/Etsy/Gemini par abhi test nahi hua**. 34 offline tests pass hain (fake Printify ke saath). Pehla run `AUTO_PUBLISH=false` par karo.
