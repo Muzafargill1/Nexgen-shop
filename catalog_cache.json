@@ -1,0 +1,132 @@
+{
+  "tee": {
+    "sig": "04ca1c00e7d56ddb77708da818dc17e0",
+    "ts": 1797047251.3213258,
+    "data": {
+      "blueprint_id": 12,
+      "provider_id": 99,
+      "provider_title": "Printify Choice",
+      "variant_ids": [
+        18100,
+        18101,
+        18102,
+        18103,
+        18104
+      ],
+      "positions": {
+        "front": [
+          "front",
+          [
+            3232,
+            3927
+          ]
+        ],
+        "back": [
+          "back",
+          [
+            3232,
+            3927
+          ]
+        ]
+      },
+      "shipping_usd": 7.99,
+      "shipping_source": "printify"
+    }
+  },
+  "hoodie": {
+    "sig": "005cc164b6c28e430375e0bbe7731469",
+    "ts": 1797047251.9378004,
+    "data": {
+      "blueprint_id": 77,
+      "provider_id": 99,
+      "provider_title": "Printify Choice",
+      "variant_ids": [
+        32918,
+        32919,
+        32920,
+        32921,
+        32922
+      ],
+      "positions": {
+        "front": [
+          "front",
+          [
+            2919,
+            1944
+          ]
+        ],
+        "back": [
+          "back",
+          [
+            3033,
+            2528
+          ]
+        ],
+        "left_sleeve": [
+          "left_sleeve",
+          [
+            1181,
+            4423
+          ]
+        ],
+        "right_sleeve": [
+          "right_sleeve",
+          [
+            1181,
+            4423
+          ]
+        ]
+      },
+      "shipping_usd": 8.79,
+      "shipping_source": "printify"
+    }
+  },
+  "sweatshirt": {
+    "sig": "4e9ad08a239bd130746fe641d9cb2e39",
+    "ts": 1797047252.28395,
+    "data": {
+      "blueprint_id": 49,
+      "provider_id": 99,
+      "provider_title": "Printify Choice",
+      "variant_ids": [
+        25397,
+        25428,
+        25459,
+        25490,
+        25521
+      ],
+      "positions": {
+        "front": [
+          "front",
+          [
+            3185,
+            3636
+          ]
+        ],
+        "back": [
+          "back",
+          [
+            3185,
+            3636
+          ]
+        ],
+        "left_sleeve": [
+          "left_sleeve",
+          [
+            1181,
+            4423
+          ]
+        ],
+        "right_sleeve": [
+          "right_sleeve",
+          [
+            1181,
+            4423
+          ]
+        ]
+      },
+      "shipping_usd": 8.79,
+      "shipping_source": "printify"
+    }
+  }
+}
