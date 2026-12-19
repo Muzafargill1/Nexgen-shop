@@ -1,6 +1,9 @@
 name: autopilot
 
 on:
+  push:
+    branches: [main]
+    paths: ["**.py", "settings.env", "products.json", ".github/workflows/autopilot.yml"]
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -26,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      PYTHONDONTWRITEBYTECODE: "1"
       PRINTIFY_TOKEN: ${{ secrets.PRINTIFY_TOKEN }}
       PRINTIFY_SHOP_ID: ${{ secrets.PRINTIFY_SHOP_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -49,10 +53,12 @@ jobs:
       - name: Install font
         run: sudo apt-get install -y fonts-dejavu-core
       - name: Self test (offline)
-        run: python -m unittest discover -s tests
-      - name: Printify catalog lookup
+        run: python -m unittest discover -s . -p "test_*.py"
+      - name: Printify catalog lookup (result Summary page par bhi dikhta hai)
         if: ${{ github.event.inputs.catalog_args != '' }}
-        run: python find_catalog.py $CATALOG_ARGS
+        shell: bash
+        run: |
+          { echo '```'; python find_catalog.py $CATALOG_ARGS; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run autopilot
         if: ${{ github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
         run: python pipeline.py
@@ -70,7 +76,7 @@ jobs:
         run: |
           git config user.name "autopilot"
           git config user.email "autopilot@users.noreply.github.com"
-          git add -A
+          git add -A -- . ':(exclude)designs_out'
           if git diff --cached --quiet; then
             echo "Koi change nahi"
             exit 0
