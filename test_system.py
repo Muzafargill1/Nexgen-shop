@@ -629,16 +629,83 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(seen, [True, False])
 
 
+class RunAllTests(TmpRoot):
+    def test_preflight_bad_token_gives_reason(self):
+        import run_all
+        r = mock.Mock(status_code=401, text="bad")
+        with mock.patch.dict(os.environ, {"PRINTIFY_TOKEN": "12345", "GEMINI_API_KEY": "AIzaX"}), \
+                mock.patch("requests.request", return_value=r), mock.patch("builtins.print") as pr:
+            self.assertFalse(run_all.preflight())
+        printed = " ".join(str(c.args[0]) for c in pr.call_args_list if c.args)
+        self.assertIn("PRINTIFY_TOKEN", printed)
+        self.assertIn("lambai 5", printed)
+
+    def test_preflight_missing_secrets(self):
+        import run_all
+        with mock.patch.dict(os.environ, {"PRINTIFY_TOKEN": "", "GEMINI_API_KEY": ""}), mock.patch("builtins.print"):
+            self.assertFalse(run_all.preflight())
+
+    def test_preflight_ok(self):
+        import run_all
+        r = mock.Mock(status_code=200, text="[]", json=lambda: [{"id": 1, "title": "S", "sales_channel": "etsy"}])
+        with mock.patch.dict(os.environ, {"PRINTIFY_TOKEN": "eyJ" + "a" * 300, "GEMINI_API_KEY": "AIza" + "b" * 35}), \
+                mock.patch("requests.request", return_value=r), mock.patch("builtins.print"):
+            self.assertTrue(run_all.preflight())
+
+    def test_save_logs_with_ignored_folder_and_real_remote(self):
+        import subprocess
+        import run_all
+        base = Path(self.tmp.name)
+        remote, work = base / "remote.git", base / "work"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        git = lambda *a: subprocess.run(["git", *a], cwd=work, check=True, capture_output=True)
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        (work / ".gitignore").write_text("designs_out/\n__pycache__/\n")
+        (work / "a.txt").write_text("1")
+        git("add", "-A"); git("commit", "-m", "init"); git("branch", "-M", "main"); git("push", "-u", "origin", "main")
+        (work / "designs_out").mkdir()
+        (work / "designs_out" / "big.png").write_text("x")
+        (work / "products_log.csv").write_text("new")
+        self.assertTrue(run_all.save_logs(work))
+        files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=work, capture_output=True, text=True).stdout
+        self.assertIn("products_log.csv", files)
+        self.assertNotIn("designs_out", files)
+        remote_files = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True).stdout
+        self.assertIn("products_log.csv", remote_files)
+        self.assertTrue(run_all.save_logs(work))  # koi change nahi: bhi theek
+
+    def test_save_logs_without_gitignore(self):
+        import subprocess
+        import run_all
+        base = Path(self.tmp.name)
+        remote, work = base / "r2.git", base / "w2"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        git = lambda *a: subprocess.run(["git", *a], cwd=work, check=True, capture_output=True)
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        (work / "a.txt").write_text("1")
+        git("add", "-A"); git("commit", "-m", "init"); git("branch", "-M", "main"); git("push", "-u", "origin", "main")
+        (work / "designs_out").mkdir()
+        (work / "designs_out" / "big.png").write_text("x")
+        (work / "log.csv").write_text("n")
+        self.assertTrue(run_all.save_logs(work))
+        files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=work, capture_output=True, text=True).stdout
+        self.assertIn("log.csv", files)
+        self.assertNotIn("designs_out", files)
+
+
 class ConfigTests(unittest.TestCase):
     def test_settings_and_workflow(self):
         root = Path(__file__).resolve().parent
         s = (root / "settings.env").read_text()
         self.assertIn("GEMINI_MODEL=gemini-3.5-flash-lite", s)
         self.assertNotIn("gemini-2.5", s)
+        run_all_src = (root / "run_all.py").read_text()
+        self.assertIn("--rebase", run_all_src)
         for cand in (root / ".github" / "workflows" / "autopilot.yml", root / "autopilot.yml"):
             if cand.exists():
-                wf = cand.read_text()
-                self.assertIn("git pull --rebase", wf)
+                self.assertIn("python run_all.py", cand.read_text())
         for p in catalog.load_products():
             self.assertIn("market", p)
 

@@ -5,11 +5,14 @@
    - `PRINTIFY_TOKEN` (Printify > My Account > Connections > API tokens)
    - `GEMINI_API_KEY` (aistudio.google.com)
    - `PRINTIFY_SHOP_ID` ab zaroori nahi: agar aapki ek hi shop hai to system khud dhoond leta hai. Do shops hon to galti par sahi list dikha deta hai.
-2. **17 files upload:** repo ke main page par Add file > Upload files > saari files select karo (`autopilot.yml` alag hai, step 3) > Commit changes. Ek hi baar mein sab upload karo.
-3. **Workflow file:** `.github/workflows/autopilot.yml` kholo > pencil icon > purana text hata kar `autopilot.yml` ka naya text paste karo > Commit.
+2. **18 files upload:** repo ke main page par Add file > Upload files > saari files select karo (`autopilot.yml` alag hai, step 3) > Commit changes. Ek hi baar mein sab upload karo.
+3. **Workflow file (ek baar):** `.github/workflows/autopilot.yml` kholo > pencil icon > purana text hata kar `autopilot.yml` ka naya text paste karo > Commit. Ye file ab chhoti hai aur sab kaam `run_all.py` karta hai, isliye aage update ke liye sirf Python files upload karni hongi, workflow dobara nahi badalni.
 4. Commit ke baad run **khud shuru** ho jata hai (Actions tab mein dekho). Agar na ho to Actions > autopilot > Run workflow.
 
 Roz 11:00 PKT par bhi khud chalta hai.
+
+## Run ke Summary page par kya dikhta hai
+`run_all.py` pehle secrets check karta hai (token ki lambai aur shuruaat, aur Printify se live jaanch). Token galat ho to wajah saaf likhi aati hai. Phir har step ka ✅/❌ status Summary page par aata hai.
 
 ## Ye kya karta hai
 1. Gemini 3.5 Flash-Lite se original design ideas, titles, tags, descriptions.
