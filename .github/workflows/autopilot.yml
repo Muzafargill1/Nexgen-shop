@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       catalog_args:
-        description: "Khali chhodo = normal run. Ya likho: shops | blueprints hoodie | providers 77 | variants 77 99"
+        description: "Khali = normal run. Ya likho: shops | blueprints hoodie | providers 77 | variants 77 99"
         required: false
         default: ""
       only_report:
@@ -44,6 +44,7 @@ jobs:
       PINTEREST_APP_ID: ${{ secrets.PINTEREST_APP_ID }}
       PINTEREST_APP_SECRET: ${{ secrets.PINTEREST_APP_SECRET }}
       CATALOG_ARGS: ${{ github.event.inputs.catalog_args }}
+      ONLY_REPORT: ${{ github.event.inputs.only_report }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,39 +53,5 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Install font
         run: sudo apt-get install -y fonts-dejavu-core
-      - name: Self test (offline)
-        run: python -m unittest discover -s . -p "test_*.py"
-      - name: Printify catalog lookup (result Summary page par bhi dikhta hai)
-        if: ${{ github.event.inputs.catalog_args != '' }}
-        shell: bash
-        run: |
-          { echo '```'; python find_catalog.py $CATALOG_ARGS; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Run autopilot
-        if: ${{ github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
-        run: python pipeline.py
-      - name: Flop fixer (5 din mein sale nahi -> title/price/band)
-        if: ${{ always() && github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
-        run: python flops.py
-      - name: Pinterest pins
-        if: ${{ always() && github.event.inputs.catalog_args == '' && github.event.inputs.only_report != 'true' }}
-        run: python pinterest.py
-      - name: Sales report
-        if: ${{ always() && github.event.inputs.catalog_args == '' }}
-        run: python analyze.py
-      - name: Save logs
-        if: ${{ always() && github.event.inputs.catalog_args == '' }}
-        run: |
-          git config user.name "autopilot"
-          git config user.email "autopilot@users.noreply.github.com"
-          git add -A -- . ':(exclude)designs_out'
-          if git diff --cached --quiet; then
-            echo "Koi change nahi"
-            exit 0
-          fi
-          git commit -m "update logs"
-          for i in 1 2 3; do
-            git pull --rebase --autostash origin main && git push && exit 0
-            sleep 5
-          done
-          echo "Push 3 baar fail hua"
-          exit 1
+      - name: Autopilot (secrets check, self test, products, flop fixer, Pinterest, report, logs)
+        run: python run_all.py
