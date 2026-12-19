@@ -11,6 +11,11 @@
 
 Roz 11:00 PKT par bhi khud chalta hai.
 
+## Self-healing (v5)
+- Printify "8251 Variants do not match" aaye to khud: fresh catalog, phir saare variants ke saath, phir doosra provider try karta hai. Fail par DIAGNOSE line batati hai ki kaunse variant IDs galat hain.
+- Gemini ki daily quota khatam ho to us run mein dobara koshish nahi (pehle 43 minute lagte the). Market research default range par chalti hai aur 1 din tak yaad rakhi jaati hai.
+- Ek run mein `RUN_BUDGET_MIN` (25) minute ke baad naye products banana ruk jata hai.
+
 ## Run ke Summary page par kya dikhta hai
 `run_all.py` pehle secrets check karta hai (token ki lambai aur shuruaat, aur Printify se live jaanch). Token galat ho to wajah saaf likhi aati hai. Phir har step ka ✅/❌ status Summary page par aata hai.
 

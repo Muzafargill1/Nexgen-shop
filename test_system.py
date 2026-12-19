@@ -44,6 +44,9 @@ class FakePrintify:
     def __init__(self, base_cost=1986, extra_print_cost=200):
         self.calls, self.products, self.base_cost, self.extra = [], {}, base_cost, extra_print_cost
         self.shops = [{"id": "shop1", "title": "My Etsy", "sales_channel": "etsy"}]
+        self.require_all = False  # True: Printify tabhi maane jab saare variants listed hon
+        self.always_8251 = False
+        self.fail_provider = None  # is provider ke saath product banana fail
         self.blueprints = [
             {"id": 77, "title": "Unisex Heavy Blend™ Hooded Sweatshirt"},
             {"id": 12, "title": "Unisex Jersey Short Sleeve Tee"},
@@ -73,7 +76,16 @@ class FakePrintify:
         if path == "/uploads/images.json":
             return {"id": f"img-{len([c for c in self.calls if c[1] == path])}"}
         if method == "POST" and path.endswith("/products.json"):
-            return self._create(kw["json"])
+            body = kw["json"]
+            valid = {v["id"] for v in make_variants(body["blueprint_id"] * 1000)}
+            sent = [v["id"] for v in body["variants"]]
+            area = set(body["print_areas"][0]["variant_ids"])
+            bad = (self.always_8251 or body["print_provider_id"] == self.fail_provider or not set(sent) <= valid or not set(sent) <= area
+                   or (self.require_all and len(sent) != len(valid)))
+            if bad:
+                raise RuntimeError('Printify error 400: {"status":"error","code":8251,"message":"Validation failed.",'
+                                   '"errors":{"reason":"Variants do not match selected blueprint and print provider."}}')
+            return self._create(body)
         if method == "PUT" and "/products/" in path:
             return self._update(path.split("/")[-1].replace(".json", ""), kw["json"])
         if method == "DELETE":
@@ -134,6 +146,8 @@ class TmpRoot(unittest.TestCase):
         self.t = t
         self.addCleanup(self.tmp.cleanup)
         common._SHOP_CACHE.clear()
+        pricing._MEMO.clear()
+        common._GEMINI["dead"] = ""
         sleep = mock.patch("time.sleep")
         sleep.start()
         self.addCleanup(sleep.stop)
@@ -179,11 +193,13 @@ class PricingTests(unittest.TestCase):
 
     def test_market_research_sanity(self):
         prod = {"key": "tee", "label": "T-Shirt", "market": {"low": 19.99, "typical": 26.0, "high": 34.0}}
+        pricing._MEMO.clear()
         with mock.patch.dict(os.environ, {"MARKET_RESEARCH": "true"}), tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(pricing, "CACHE", Path(d) / "m.json"):
             with mock.patch.object(common, "gemini_text", return_value='x {"low": 22, "typical": 28, "high": 36} y'):
                 rng, src = pricing.market_range(prod, "n")
                 self.assertEqual((rng["typical"], src), (28.0, "research"))
+            pricing._MEMO.clear()
             with mock.patch.object(pricing, "CACHE", Path(d) / "m2.json"), \
                     mock.patch.object(common, "gemini_text", return_value='{"low": 1, "typical": 2, "high": 3}'):
                 rng, src = pricing.market_range(prod, "n")
@@ -323,6 +339,60 @@ class PipelineTests(TmpRoot):
         self.run_pipeline(fake, AUTO_PUBLISH="true", PRODUCT_KEYS="tee")
         self.assertEqual(self.rows()[0]["status"], "published")
         self.assertTrue(any(c[1].endswith("/publish.json") for c in fake.calls))
+
+    def stale_cache(self):
+        """Purani cache jisme galat variant IDs hain (Printify ne IDs badal diye)."""
+        import time as _t
+        prod = next(p for p in catalog.all_products() if p["key"] == "hoodie")
+        data = {"blueprint_id": 77, "provider_id": 99, "provider_title": "Printify Choice", "variant_ids": [1, 2, 3],
+                "all_variant_ids": [1, 2, 3], "shipping_usd": 8.5, "shipping_source": "printify",
+                "positions": {"front": ["front", [3951, 4800]], "back": ["back", [3852, 3210]]}}
+        catalog.CACHE.write_text(json.dumps({"hoodie": {"sig": catalog._signature(prod), "ts": _t.time(), "data": data}}))
+
+    def test_stale_cache_variant_mismatch_recovers(self):
+        self.stale_cache()
+        fake = FakePrintify()
+        self.run_pipeline(fake, PRODUCT_KEYS="hoodie")
+        rows = self.rows()
+        self.assertIn(rows[0]["status"], ("draft", "published"))
+        fresh = json.loads(catalog.CACHE.read_text())["hoodie"]["data"]
+        self.assertEqual(len(fresh["variant_ids"]), 5)  # cache theek ho gayi
+
+    def test_include_all_variants_fallback(self):
+        fake = FakePrintify()
+        fake.require_all = True
+        self.run_pipeline(fake, PRODUCT_KEYS="hoodie")
+        rows = self.rows()
+        self.assertIn(rows[0]["status"], ("draft", "published"))
+        prod = fake.products[rows[0]["printify_product_id"]]
+        self.assertEqual(len([v for v in prod["variants"] if v["is_enabled"]]) >= 4, True)
+        self.assertEqual(len(prod["print_areas"][0]["variant_ids"]), 12)
+
+    def test_alternate_provider_when_first_always_fails(self):
+        fake = FakePrintify()
+        fake.fail_provider = 99
+        self.run_pipeline(fake, PRODUCT_KEYS="hoodie")
+        row = self.rows()[0]
+        self.assertIn(row["status"], ("draft", "published"))
+        self.assertIn("Some Provider", row["note"])
+        self.assertEqual(json.loads(catalog.CACHE.read_text())["hoodie"]["data"]["provider_id"], 5)
+
+    def test_unrecoverable_8251_reports_and_exits(self):
+        fake = FakePrintify()
+        fake.always_8251 = True
+        with mock.patch("builtins.print") as pr:
+            with self.assertRaises(SystemExit) as cm:
+                self.run_pipeline(fake, PRODUCT_KEYS="hoodie")
+        self.assertEqual(cm.exception.code, 1)
+        printed = " ".join(str(c.args[0]) for c in pr.call_args_list if c.args)
+        self.assertIn("DIAGNOSE", printed)
+        self.assertFalse(pipeline.LOG.exists() and self.rows())
+
+    def test_time_budget_stops_new_work(self):
+        fake = FakePrintify()
+        self.run_pipeline(fake, RUN_BUDGET_MIN="0", PRODUCT_KEYS="tee")
+        self.assertFalse(pipeline.LOG.exists())
+        self.assertEqual(len(json.loads(pipeline.PENDING.read_text())), 1)  # idea pending raha
 
     def test_log_header_migration(self):
         pipeline.LOG.write_text("date,slug,title\n2026-01-01,a,b\n", encoding="utf-8")
@@ -590,6 +660,10 @@ class SafetyTests(TmpRoot):
 
 
 class GeminiTests(unittest.TestCase):
+    def setUp(self):
+        common._GEMINI["dead"] = ""
+        self.addCleanup(lambda: common._GEMINI.update(dead=""))
+
     def test_retry_then_fallback_and_no_temperature(self):
         calls = []
 
@@ -611,6 +685,33 @@ class GeminiTests(unittest.TestCase):
         for _, body in calls:
             self.assertNotIn("temperature", json.dumps(body))
 
+    def test_daily_quota_stops_immediately_and_stays_off(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            calls.append(url)
+            return mock.Mock(status_code=429, text='{"error":{"message":"exceeded","details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}')
+
+        with mock.patch("requests.post", fake_post), mock.patch("time.sleep") as sl:
+            with self.assertRaises(common.GeminiUnavailable):
+                common.gemini_text("a")
+            self.assertEqual(len(calls), 1)  # ek hi koshish
+            sl.assert_not_called()  # intezaar nahi
+            with self.assertRaises(common.GeminiUnavailable):
+                common.gemini_text("b")
+            self.assertEqual(len(calls), 1)  # doosri call network tak gayi hi nahi
+
+    def test_per_minute_429_recovers(self):
+        seq = [429, 200]
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            r = mock.Mock(status_code=seq.pop(0), text="rate limit per minute")
+            r.json.return_value = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+            return r
+
+        with mock.patch("requests.post", fake_post), mock.patch("time.sleep"):
+            self.assertEqual(common.gemini_text("x"), "ok")
+
     def test_search_tool_unsupported_falls_back(self):
         seen = []
 
@@ -627,6 +728,20 @@ class GeminiTests(unittest.TestCase):
         with mock.patch("requests.post", fake_post), mock.patch("time.sleep"):
             self.assertEqual(common.gemini_text("x", search=True), "ok")
         self.assertEqual(seen, [True, False])
+
+
+class MarketMemoTests(TmpRoot):
+    def test_research_failure_tried_once_per_run_and_cached(self):
+        prod = {"key": "tee", "label": "T-Shirt", "market": {"low": 19.99, "typical": 26.0, "high": 34.0}}
+        with mock.patch.dict(os.environ, {"MARKET_RESEARCH": "true"}), \
+                mock.patch.object(common, "gemini_text", side_effect=common.GeminiUnavailable("quota")) as g:
+            for _ in range(5):
+                rng, src = pricing.market_range(prod, "coffee")
+            self.assertEqual(src, "default")
+            self.assertEqual(g.call_count, 1)  # 5 baar poocha, Gemini ek hi baar
+            pricing._MEMO.clear()
+            pricing.market_range(prod, "coffee")
+            self.assertEqual(g.call_count, 1)  # agla run: 1 din tak cache (fail ka cooldown)
 
 
 class RunAllTests(TmpRoot):

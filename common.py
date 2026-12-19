@@ -123,14 +123,26 @@ def extract_json(text):
         return json.loads(m.group(1))
 
 
+class GeminiUnavailable(RuntimeError):
+    pass
+
+
+_GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaad na ho
+
+
 def _gemini(prompt, as_json, search=False):
     # 3.5 Flash-Lite mein temperature/top_p/top_k support nahi, isliye bheje hi nahi jaate.
+    if _GEMINI["dead"]:
+        raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
     fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
     headers = {"x-goog-api-key": env("GEMINI_API_KEY", required=True)}
-    last_error = "unknown error"
-    for attempt in range(7):
-        model = primary if attempt < 4 else fallback  # pehle 4 try main model, phir fallback
+    max_wait = env_int("GEMINI_MAX_WAIT_SEC", 150)
+    started, last_error = time.time(), "unknown error"
+    for attempt in range(6):
+        if time.time() - started > max_wait:
+            break
+        model = primary if attempt < 3 else fallback  # pehle 3 try main model, phir fallback
         body = {"contents": [{"parts": [{"text": prompt}]}]}
         if search:
             body["tools"] = [{"google_search": {}}]
@@ -146,9 +158,17 @@ def _gemini(prompt, as_json, search=False):
             search = False
             last_error = "search tool unsupported"
             continue
-        if r.status_code in (429, 500, 502, 503, 504):  # rate limit / high demand
-            last_error = f"{model} {r.status_code}: {r.text[:200]}"
-            time.sleep(min(15 * (attempt + 1), 90))
+        if r.status_code == 429:
+            flat = r.text.lower().replace(" ", "").replace("_", "")
+            last_error = f"{model} 429: {r.text[:150]}"
+            if "perday" in flat:  # daily quota: intezaar bekaar hai
+                _GEMINI["dead"] = "daily quota khatam"
+                raise GeminiUnavailable(f"Gemini daily quota khatam ({model}). Kal dobara chalega. {r.text[:150]}")
+            time.sleep(20 * (attempt % 3 + 1))  # per-minute limit: thoda ruko
+            continue
+        if r.status_code in (500, 502, 503, 504):  # high demand
+            last_error = f"{model} {r.status_code}: {r.text[:150]}"
+            time.sleep(8 * (attempt + 1))
             continue
         if r.status_code >= 400:
             raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:500]}")
@@ -167,7 +187,9 @@ def _gemini(prompt, as_json, search=False):
                 last_error = f"{model}: JSON galat aaya"
                 continue
         return text.strip()
-    raise RuntimeError(f"Gemini abhi available nahi: {last_error}")
+    if "429" in last_error:
+        _GEMINI["dead"] = "quota/rate limit"
+    raise GeminiUnavailable(f"Gemini abhi available nahi: {last_error}")
 
 
 def gemini_json(prompt, search=False):

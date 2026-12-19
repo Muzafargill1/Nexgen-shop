@@ -107,24 +107,33 @@ def _research(prod, niche):
     return {"low": low, "typical": typ, "high": high}
 
 
+_MEMO = {}  # ek run mein ek product type ki research sirf ek baar
+
+
 def market_range(prod, niche):
     """Returns (range_dict, source). Source: 'research' ya 'default'."""
     default = {k: float(prod["market"][k]) for k in ("low", "typical", "high")}
     if not env_bool("MARKET_RESEARCH", True):
         return default, "default"
-    cache = _load_cache()
     key = f"{prod['key']}|{niche}"
+    if key in _MEMO:
+        return _MEMO[key]
+    cache = _load_cache()
     hit = cache.get(key)
-    if hit and time.time() - hit["ts"] < CACHE_DAYS * 86400:
-        return hit["range"], "research"
+    if hit:
+        ttl = CACHE_DAYS if hit.get("src", "research") == "research" else 1  # fail hone par sirf 1 din default
+        if time.time() - hit["ts"] < ttl * 86400:
+            _MEMO[key] = (hit["range"], hit.get("src", "research"))
+            return _MEMO[key]
     try:
-        rng = _research(prod, niche)
+        rng, src = _research(prod, niche), "research"
     except Exception as e:  # research fail ho to default range chalta hai
-        print(f"  market research fail ({prod['key']}): {e} -> default range")
-        return default, "default"
-    cache[key] = {"ts": time.time(), "range": rng}
+        print(f"  market research fail ({prod['key']}): {str(e)[:150]} -> default range")
+        rng, src = default, "default"
+    cache[key] = {"ts": time.time(), "range": rng, "src": src}
     try:
         CACHE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
     except OSError:
         pass
-    return rng, "research"
+    _MEMO[key] = (rng, src)
+    return _MEMO[key]

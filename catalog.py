@@ -113,7 +113,7 @@ def _signature(prod):
     return hashlib.md5(json.dumps({k: prod.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()
 
 
-def resolve(prod, use_cache=True):
+def resolve(prod, use_cache=True, exclude_providers=()):
     """Returns dict: blueprint_id, provider_id, provider_title, variant_ids, positions{want->(api_name,(w,h))}, shipping_usd."""
     cache = {}
     try:
@@ -144,6 +144,8 @@ def resolve(prod, use_cache=True):
     for bp in candidates:
         for prov in ordered_providers(bp, prod)[:6]:
             pp = prov["id"]
+            if pp in exclude_providers:
+                continue
             try:
                 data = common.printify("GET", f"/catalog/blueprints/{bp}/print_providers/{pp}/variants.json")
             except Exception as e:
@@ -170,6 +172,7 @@ def resolve(prod, use_cache=True):
                 "provider_id": pp,
                 "provider_title": prov.get("title", ""),
                 "variant_ids": [v["id"] for v in chosen][:100],
+                "all_variant_ids": ([v["id"] for v in chosen] + [v["id"] for v in data.get("variants", []) if v not in chosen])[:100],
                 "positions": positions,
                 "shipping_usd": ship,
                 "shipping_source": src,

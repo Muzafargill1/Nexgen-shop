@@ -9,6 +9,7 @@ import base64
 import csv
 import json
 import re
+import time
 from datetime import date
 
 import common
@@ -130,18 +131,81 @@ def shop_id():
     return common.shop_id()
 
 
-def create_product(idea, prod, res, images, provisional_price):
+def create_product(idea, prod, res, images, provisional_price, include_all=False):
     price = int(round(provisional_price * 100))
+    ids = list(res["variant_ids"])
+    if include_all:  # saare provider variants listed, jo chahiye wahi enabled
+        all_ids = list(res.get("all_variant_ids") or ids)
+        wanted = set(ids)
+        variants = [{"id": v, "price": price, "is_enabled": v in wanted} for v in all_ids]
+        area_ids = all_ids
+    else:
+        variants = [{"id": v, "price": price, "is_enabled": True} for v in ids]
+        area_ids = ids
     body = {
         "title": product_title(idea, prod),
         "description": idea["description"],
         "tags": idea["tags"],
         "blueprint_id": int(res["blueprint_id"]),
         "print_provider_id": int(res["provider_id"]),
-        "variants": [{"id": v, "price": price, "is_enabled": True} for v in res["variant_ids"]],
-        "print_areas": print_areas(res["variant_ids"], images),
+        "variants": variants,
+        "print_areas": print_areas(area_ids, images),
     }
     return common.printify("POST", f"/shops/{shop_id()}/products.json", json=body)
+
+
+def is_variant_mismatch(e):
+    s = str(e)
+    return "8251" in s or "Variants do not match" in s
+
+
+def diagnose_mismatch(res):
+    """Printify variants ko nahi maanta: live list se compare karke batao."""
+    try:
+        data = common.printify("GET", f"/catalog/blueprints/{res['blueprint_id']}/print_providers/{res['provider_id']}/variants.json")
+        live = {v["id"] for v in data.get("variants", [])}
+        sent = set(res["variant_ids"])
+        print(f"  DIAGNOSE: blueprint {res['blueprint_id']} provider {res['provider_id']}: bheje {len(sent)} variant, "
+              f"Printify ki live list mein {len(live)}, live mein nahi mile: {sorted(sent - live)[:8]}")
+    except Exception as e:
+        print(f"  DIAGNOSE fail: {e}")
+
+
+def create_with_recovery(idea, prod, res, images, price):
+    """Variant mismatch (8251) aaye to: (1) fresh catalog, (2) saare variants ke saath. Returns product; res update ho jata hai."""
+    try:
+        return create_product(idea, prod, res, images, price)
+    except RuntimeError as e:
+        if not is_variant_mismatch(e):
+            raise
+        print("  variant mismatch (8251): catalog fresh la raha hoon")
+    fresh = resolve(prod, use_cache=False)
+    names = {v[0] for v in fresh["positions"].values()}
+    imgs = {k: v for k, v in images.items() if k in names} or images
+    try:
+        product = create_product(idea, prod, fresh, imgs, price)
+    except RuntimeError as e:
+        if not is_variant_mismatch(e):
+            raise
+        print("  phir mismatch: ab saare variants ke saath try")
+        try:
+            product = create_product(idea, prod, fresh, imgs, price, include_all=True)
+        except RuntimeError as e2:
+            if not is_variant_mismatch(e2):
+                raise
+            diagnose_mismatch(fresh)
+            print("  last koshish: doosra print provider")
+            try:
+                alt = resolve(prod, use_cache=False, exclude_providers={fresh["provider_id"]})
+            except RuntimeError:
+                raise e2
+            names = {v[0] for v in alt["positions"].values()}
+            imgs = {k: v for k, v in images.items() if k in names} or images
+            product = create_product(idea, prod, alt, imgs, price)  # fail ho to error upar jayega
+            fresh = alt
+    res.clear()
+    res.update(fresh)
+    return product
 
 
 def publish_product(product_id):
@@ -202,10 +266,10 @@ def make_product(idea, art, prod, res, niche, f):
         raise RuntimeError("front design nahi ban paya")
 
     market, msrc = pricing.market_range(prod, niche)
-    product = create_product(idea, prod, res, images, market["typical"])
+    product = create_with_recovery(idea, prod, res, images, market["typical"])
     pid = product["id"]
     decisions, cost_known = analyze_variants(product["variants"], res, market, f)
-    note = f"market {msrc}: ${market['low']:.0f}-${market['typical']:.0f}-${market['high']:.0f}; ship ${res['shipping_usd']:.2f} ({res['shipping_source']})"
+    note = f"provider {res['provider_title']}; market {msrc}: ${market['low']:.0f}-${market['typical']:.0f}-${market['high']:.0f}; ship ${res['shipping_usd']:.2f} ({res['shipping_source']})"
 
     viable = [d for d in decisions.values() if d["viable"]]
     if cost_known and decisions and not viable and len(shown) > 1:
@@ -286,12 +350,14 @@ def main():
                 raise SystemExit("Aaj koi idea nahi bana. Agle run mein dobara try hoga.")
 
     made, failed, ideas_used, remaining = 0, 0, 0, []
+    started = time.time()
+    budget = env_int("RUN_BUDGET_MIN", 25) * 60
     for idea in pending:
         idea.setdefault("done", [])
         todo = [k for k in resolved if k not in idea["done"]]
         if not todo:
             continue
-        if ideas_used >= n_ideas or made >= max_products:
+        if ideas_used >= n_ideas or made >= max_products or time.time() - started > budget:
             remaining.append(idea)
             continue
         ideas_used += 1
@@ -308,7 +374,7 @@ def main():
             remaining.append(idea)
             continue
         for key in todo:
-            if made >= max_products:
+            if made >= max_products or time.time() - started > budget:
                 break
             prod, res = resolved[key]
             try:
