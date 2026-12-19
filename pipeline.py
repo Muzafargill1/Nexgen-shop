@@ -127,7 +127,7 @@ def product_title(idea, prod):
 
 
 def shop_id():
-    return env("PRINTIFY_SHOP_ID", required=True)
+    return common.shop_id()
 
 
 def create_product(idea, prod, res, images, provisional_price):
@@ -250,7 +250,13 @@ def make_product(idea, art, prod, res, niche, f):
 
 
 # ---------- main ----------
+def check_shop():
+    """Shuru mein hi shop ID resolve/check karo (galat ho to sahi list ke saath ruk jao)."""
+    return common.shop_id()
+
+
 def main():
+    check_shop()
     n_ideas = env_int("ITEMS_PER_RUN", 2)
     max_products = env_int("MAX_PRODUCTS_PER_RUN", 10)
     niche = env("NICHE", "funny coffee lovers")
@@ -279,7 +285,7 @@ def main():
             if not pending:
                 raise SystemExit("Aaj koi idea nahi bana. Agle run mein dobara try hoga.")
 
-    made, ideas_used, remaining = 0, 0, []
+    made, failed, ideas_used, remaining = 0, 0, 0, []
     for idea in pending:
         idea.setdefault("done", [])
         todo = [k for k in resolved if k not in idea["done"]]
@@ -294,6 +300,7 @@ def main():
             art = designs.build_art(idea)
         except Exception as e:
             print(f"  art FAIL: {e}")
+            failed += 1
             remaining.append(idea)
             continue
         if art is None:
@@ -313,10 +320,13 @@ def main():
                 print(f"  [{key}] {row['status']}{extra} | {row['note']}")
             except Exception as e:  # ek product fail ho to baaki chalte rahein
                 print(f"  [{key}] FAIL: {e}")
+                failed += 1
         if [k for k in resolved if k not in idea["done"]]:
             remaining.append(idea)
     save_pending(remaining)
-    print(f"\nKhatam: {made} product ban gaye, {len(remaining)} idea pending.")
+    print(f"\nKhatam: {made} product ban gaye, {failed} fail, {len(remaining)} idea pending.")
+    if failed and not made:  # kuch bana hi nahi aur errors aaye: step red dikhe taaki pata chale
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

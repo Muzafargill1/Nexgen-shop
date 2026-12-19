@@ -19,6 +19,8 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 # ---------- settings ----------
 def env(name, default=None, required=False):
     value = os.getenv(name) or default
+    if isinstance(value, str):
+        value = value.strip()  # secret mein galti se space/nayi line aa jaye to bhi chale
     if required and not value:
         raise SystemExit(f"'{name}' set karo (GitHub Secrets ya settings.env mein).")
     return value
@@ -56,6 +58,11 @@ def printify(method, path, **kwargs):
             last = f"{r.status_code}: {r.text[:300]}"
             time.sleep(5 * (attempt + 1))
             continue
+        if r.status_code == 404 and path.startswith("/shops/"):
+            raise RuntimeError("Printify 404: PRINTIFY_SHOP_ID galat hai ya is token ki shop nahi hai. "
+                               "Actions > autopilot > Run workflow > catalog_args = shops chala kar sahi ID dekho.")
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"Printify {r.status_code}: PRINTIFY_TOKEN galat/expire hai. Naya token banao: {r.text[:200]}")
         if r.status_code >= 400:
             raise RuntimeError(f"Printify error {r.status_code}: {r.text[:600]}")
         try:
@@ -63,6 +70,43 @@ def printify(method, path, **kwargs):
         except ValueError:
             return {}
     raise RuntimeError(f"Printify abhi available nahi: {last}")
+
+
+_SHOP_CACHE = {}
+
+
+def shop_id():
+    """Printify shop ID. Secret sahi ho to wahi; galat/khali ho aur sirf ek shop ho to wahi khud; warna sahi list ke saath ruko."""
+    configured = env("PRINTIFY_SHOP_ID") or ""
+    if configured in _SHOP_CACHE:
+        return _SHOP_CACHE[configured]
+    shops = printify("GET", "/shops.json")
+    if not isinstance(shops, list):  # shops.json ka jawab samajh nahi aaya: configured ID par bharosa
+        if configured:
+            return configured
+        raise SystemExit("Printify se shops ki list nahi mili. PRINTIFY_TOKEN check karo.")
+    ids = [str(s.get("id")) for s in shops]
+    if configured and configured in ids:
+        chosen = configured
+    elif len(ids) == 1:
+        chosen = ids[0]
+        note = f"PRINTIFY_SHOP_ID '{configured}' galat tha" if configured else "PRINTIFY_SHOP_ID set nahi tha"
+        print(f"[shop] {note}; aapki ek hi shop hai, isliye {chosen} khud use kar raha hoon.")
+    else:
+        raise SystemExit(
+            f"\nPRINTIFY_SHOP_ID '{configured}' galat ya khali hai.\n\nSahi shops (ID | Shop Name | Channel):\n"
+            f"{format_shops(shops)}\n\n"
+            "GitHub > Settings > Secrets and variables > Actions > PRINTIFY_SHOP_ID mein sirf upar wala ID number daalo."
+        )
+    _SHOP_CACHE[configured] = chosen
+    return chosen
+
+
+def format_shops(shops):
+    """Shops ki saaf list: 'ID | Shop Name | Channel' (har line mein ek shop)."""
+    if not shops:
+        return "(koi shop nahi mili: Printify > My stores mein Etsy connect karo)"
+    return "\n".join(f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}" for s in shops)
 
 
 # ---------- Gemini ----------

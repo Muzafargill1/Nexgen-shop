@@ -46,7 +46,7 @@ def log_action(pid, title, action, detail):
 
 
 def shop():
-    return env("PRINTIFY_SHOP_ID", required=True)
+    return common.shop_id()
 
 
 def sync_to_etsy(pid, **flags):

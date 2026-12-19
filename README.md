@@ -1,45 +1,45 @@
-# POD Autopilot v2 (Printify + Etsy, Pakistan payout via Payoneer)
+# POD Autopilot v2 (Printify + Etsy)
 
-## Ye kya karta hai (roz 11:00 PKT par, GitHub Actions se, free)
-1. **Idea + listing text:** Gemini (3.5 Flash-Lite) niche ke hisaab se original slogan, title, 13 tags, description banata hai.
-2. **Design:** free AI art + front / back / sleeve ka text. Har print area ka size Printify se khud padhta hai.
-3. **Product types:** `products.json` ke har enabled product par (T-shirt, Hoodie, Sweatshirt...). Blueprint/provider ID khud dhoondta hai.
-4. **Price engine:** Printify se asli cost padhta hai, phir Etsy fees (6.5% + 6.5% + $0.30 + $0.20), Payoneer, refund buffer aur tax kaat kar profit nikalta hai. Price market ke typical price ke aas-paas rakhta hai aur market ki upar hadd se kabhi zyada nahi. Jo size/product profit ke saath nahi bik sakta wo band ya delete ho jata hai.
-5. **Sales report:** `reports/report_latest.md` mein har product ki problem: publish nahi hua, views kam, views par sale nahi, price zyada, order on-hold. Saath mein Hinglish action plan.
+## Phone par setup (sirf ek baar)
+1. **Secrets (sirf 2 zaroori):** repo > Settings > Secrets and variables > Actions > New repository secret
+   - `PRINTIFY_TOKEN` (Printify > My Account > Connections > API tokens)
+   - `GEMINI_API_KEY` (aistudio.google.com)
+   - `PRINTIFY_SHOP_ID` ab zaroori nahi: agar aapki ek hi shop hai to system khud dhoond leta hai. Do shops hon to galti par sahi list dikha deta hai.
+2. **17 files upload:** repo ke main page par Add file > Upload files > saari files select karo (`autopilot.yml` alag hai, step 3) > Commit changes. Ek hi baar mein sab upload karo.
+3. **Workflow file:** `.github/workflows/autopilot.yml` kholo > pencil icon > purana text hata kar `autopilot.yml` ka naya text paste karo > Commit.
+4. Commit ke baad run **khud shuru** ho jata hai (Actions tab mein dekho). Agar na ho to Actions > autopilot > Run workflow.
 
-6. **Flop fixer (`flops.py`):** Etsy par live product par 5 din mein ek bhi sale nahi: pehle naya title + tags (Etsy par re-publish), 5 din baad price 10% kam (profit floor se neeche kabhi nahi), 5 din baad listing unpublish. Jis product par ek order aa gaya use ye chhoota nahi. Printify data na mile to kuch nahi chhedta. Har action `flop_log.csv` aur report mein aata hai. Photo badalna Printify API se bharosemand nahi, isliye report mein "photo badlo" ki salaah aati hai; Printify mein naya mockup default karke "Publish" dabana padega.
-7. **Pinterest (`pinterest.py`):** live Etsy products ke mockup + Etsy link ke saath roz `PINS_PER_RUN` pins; har product max 3 baar, 14 din ke gap se, naye angle ke text ke saath.
+Roz 11:00 PKT par bhi khud chalta hai.
 
-## Setup (ek baar)
-GitHub repo > Settings > Secrets and variables > Actions > New repository secret:
+## Ye kya karta hai
+1. Gemini 3.5 Flash-Lite se original design ideas, titles, tags, descriptions.
+2. Free AI art + front / back / sleeve ka text, har print area ke size ke hisaab se.
+3. `products.json` ke har enabled product par (T-shirt, Hoodie, Sweatshirt...). Blueprint/provider ID khud dhoondta hai.
+4. Price engine: Printify se asli cost, Etsy fees (6.5% + 6.5% + $0.30 + $0.20), Payoneer, refund buffer aur tax kaat kar profit; price market range ke andar. Jo bik nahi sakta wo band/delete.
+5. Sales report `reports/report_latest.md`: kahan problem hai (publish nahi hua, views kam, sale nahi, price zyada, order on-hold) + action plan.
+6. Flop fixer: 5 din sale nahi: naya title/tags, 5 din baad price 10% kam (profit floor ke upar), 5 din baad unpublish. Jis par order aaya use nahi chhoota.
+7. Pinterest pins (jab token set ho aur `PINTEREST_ENABLED=true`).
 
-| Secret | Zaroori? | Kahan se |
-|---|---|---|
-| PRINTIFY_TOKEN | haan | Printify > Account > Connections > API token |
-| PRINTIFY_SHOP_ID | haan | Actions mein `find_catalog.py shops` chalao (catalog_args = `shops`) |
-| GEMINI_API_KEY | haan | aistudio.google.com |
-| ETSY_API_KEY | optional | developers.etsy.com par app banao; jo `x-api-key` format wahan dikhe wahi paste karo |
-| SMTP_USER, SMTP_PASS, REPORT_EMAIL_TO | optional | Gmail address + Gmail "App Password" |
-| CALLMEBOT_PHONE, CALLMEBOT_APIKEY | optional | callmebot.com se free WhatsApp key (sirf apne number par alert) |
-| PINTEREST_ACCESS_TOKEN (ya PINTEREST_REFRESH_TOKEN + PINTEREST_APP_ID + PINTEREST_APP_SECRET) | Pinterest ke liye | developers.pinterest.com par app banao. Refresh token wala tareeqa behtar hai, kyunki access token jaldi expire hota hai |
+## Settings (`settings.env`, GitHub par pencil se edit)
+- `NICHE`, `ITEMS_PER_RUN`, `PRODUCT_KEYS`
+- `AUTO_PUBLISH=false` (draft banta hai). Mockups dekh kar `true` karo to viable products khud Etsy par live honge.
+- `TAX_PCT_ON_PROFIT` accountant se poochho. Fees `ETSY_*`, `PAYONEER_PCT`.
+- Flop fixer: `FLOP_STAGE_DAYS`, `FLOP_PRICE_CUT_PCT`, `FLOP_RETIRE_ACTION` (`none` = sirf report).
 
-**Pinterest dhyan:** shuru mein "Trial access" milti hai, jismein pins sirf aapko dikhte hain. Sabko dikhne ke liye Pinterest se "Standard access" ki approval leni padti hai. Phir `settings.env` mein `PINTEREST_BOARD_ID` aur `PINTEREST_ENABLED=true` karo.
+## Optional secrets
+| Secret | Kaam |
+|---|---|
+| ETSY_API_KEY (+ `ETSY_SHOP_ID` settings.env mein) | Etsy views/favorites se behtar diagnosis |
+| SMTP_USER, SMTP_PASS, REPORT_EMAIL_TO | report email par (`NOTIFY=true`) |
+| CALLMEBOT_PHONE, CALLMEBOT_APIKEY | report WhatsApp par (sirf apne number par) |
+| PINTEREST_ACCESS_TOKEN ya PINTEREST_REFRESH_TOKEN + PINTEREST_APP_ID + PINTEREST_APP_SECRET | Pinterest pins. `PINTEREST_BOARD_ID` settings.env mein. Trial access mein pins sirf aapko dikhte hain, Standard access approval chahiye. |
 
-Phir `settings.env` mein `NICHE`, `TAX_PCT_ON_PROFIT` (accountant se poochho) aur chahiye to `ETSY_SHOP_ID`, `NOTIFY=true` set karo.
-
-## Files badalne ka tareeqa
-Is folder ki saari files repo mein replace karo. `autopilot.yml` ko `.github/workflows/` mein rakhna hai. Purani `README_MOBILE*.md` delete kar do.
-
-## Naya product (jaise mug, cap) jodna
-`products.json` mein ek block copy karo: `key`, `label`, `title_has` (naam ke words), `colors`, `sizes`, `positions`, `market` (aam Etsy price) bharo. Blueprint/provider khali chhodo. Phir `settings.env` mein `PRODUCT_KEYS` khali rakho. Dhyan: mug/cap jaise products ke positions alag hote hain; jo position product mein nahi hota wo khud hat jata hai.
-
-## Pehla run kaise karein
-1. Actions > autopilot > Run workflow > `catalog_args` mein `blueprints hoodie` (check) ya khali chhodo.
-2. `AUTO_PUBLISH=false` se shuru karo. Printify mein drafts dekho, mockups theek lagein to `true` karo.
+## Naya product jodna
+`products.json` mein block copy karo: `key`, `label`, `title_has`, `colors`, `sizes`, `positions`, `market`. Blueprint/provider khali chhodo.
 
 ## Jo ho SAKTA hai aur jo NAHI
-- **Abandoned cart par WhatsApp/email: Etsy se mumkin nahi.** Etsy sellers ko cart-chhodne waalon ka naam/email/number nahi deta, aur Etsy ke rules buyers ko Etsy ke bahar contact karne se rokte hain. Etsy ke andar "targeted offers" jaisa built-in feature dhoondo (Shop Manager > Marketing). Ye cheez sirf apni khud ki website (Shopify/WooCommerce) par mumkin hai.
-- **Customer se baat:** `reply_helper.py` draft banata hai, bhejna aap karte ho (Etsy API se auto reply allowed nahi).
-- Sales stats ke liye Etsy API key chahiye. Bina key ke bhi Printify ke orders aur publish status ka report banta hai.
-- Print area jitne zyada, Printify cost utni zyada. Engine pehle sab areas try karta hai, mehnga ho to sirf front par aa jata hai.
-- Ye sab **live Printify/Etsy/Gemini par abhi test nahi hua**. 34 offline tests pass hain (fake Printify ke saath). Pehla run `AUTO_PUBLISH=false` par karo.
+- Abandoned cart par WhatsApp/email Etsy se mumkin nahi (Etsy buyer ka contact nahi deta, rules bhi rokte hain).
+- Customers ko auto-reply Etsy API se allowed nahi; `reply_helper.py` sirf draft deta hai.
+- Photo badalna Printify API se bharosemand nahi: report mein salaah aati hai.
+- Ye sab live Printify/Etsy/Gemini/Pinterest par abhi test nahi hua; 41 offline tests pass hain. Pehle run `AUTO_PUBLISH=false` par rakho.
+- Purani `README_MOBILE*.md` aur `tests/` folder repo se delete kar sakte ho (zaroori nahi).

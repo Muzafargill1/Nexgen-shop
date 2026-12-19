@@ -7,7 +7,7 @@ python find_catalog.py variants BLUEPRINT_ID PROVIDER_ID
 """
 import sys
 
-from common import printify
+from common import format_shops, printify
 
 
 def main():
@@ -16,8 +16,12 @@ def main():
         raise SystemExit(__doc__)
     cmd = args[0]
     if cmd == "shops":
-        for s in printify("GET", "/shops.json"):
-            print(s["id"], "|", s["title"], "|", s.get("sales_channel"))
+        shops = printify("GET", "/shops.json")
+        print("ID | Shop Name | Channel")
+        print("-" * 32)
+        print(format_shops(shops))
+        if shops:
+            print("\nPRINTIFY_SHOP_ID secret mein sirf ID number (pehla number) daalo.")
     elif cmd == "blueprints":
         q = " ".join(args[1:]).lower()
         for b in printify("GET", "/catalog/blueprints.json"):

@@ -29,11 +29,11 @@ def _pages(path, key="data", max_pages=6):
 
 
 def fetch_products():
-    return _pages(f"/shops/{env('PRINTIFY_SHOP_ID', required=True)}/products.json")
+    return _pages(f"/shops/{common.shop_id()}/products.json")
 
 
 def fetch_orders():
-    return _pages(f"/shops/{env('PRINTIFY_SHOP_ID', required=True)}/orders.json")
+    return _pages(f"/shops/{common.shop_id()}/orders.json")
 
 
 def fetch_etsy():
