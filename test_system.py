@@ -547,6 +547,18 @@ class SafetyTests(TmpRoot):
         self.assertIn("shop1 | My Etsy | etsy", out)
         self.assertEqual(common.format_shops([]).startswith("(koi shop nahi"), True)
 
+    def test_token_is_cleaned(self):
+        seen = {}
+
+        def fake_request(method, url, headers=None, timeout=None, **kw):
+            seen["auth"] = headers["Authorization"]
+            return mock.Mock(status_code=200, text="[]", json=lambda: [])
+
+        for raw in ('Bearer abc123 ', '"abc123"\n', "  abc123"):
+            with mock.patch.dict(os.environ, {"PRINTIFY_TOKEN": raw}), mock.patch("requests.request", fake_request):
+                common.printify("GET", "/shops.json")
+            self.assertEqual(seen["auth"], "Bearer abc123")
+
     def test_404_on_shop_path_has_hint(self):
         r = mock.Mock(status_code=404, text="Not found")
         with mock.patch("requests.request", return_value=r):

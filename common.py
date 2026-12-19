@@ -46,8 +46,10 @@ def env_bool(name, default=False):
 
 # ---------- Printify ----------
 def printify(method, path, **kwargs):
+    token = env("PRINTIFY_TOKEN", required=True)
+    token = re.sub(r"^bearer\s+", "", token, flags=re.I).strip("\"' \n")  # galti se 'Bearer ' ya quotes paste hue hon to bhi chale
     headers = {
-        "Authorization": f"Bearer {env('PRINTIFY_TOKEN', required=True)}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "User-Agent": "pod-autopilot",
     }
