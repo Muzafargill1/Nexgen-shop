@@ -460,4 +460,68 @@ def main():
             r = resolved[prod["key"]][1]
             print(f"[{prod['key']}] blueprint {r['blueprint_id']} / provider {r['provider_id']} ({r['provider_title']}), "
                   f"positions: {', '.join(r['positions'])}")
-      
+        except Exception as e:
+            print(f"[{prod['key']}] SKIP: {e}")
+    if not resolved:
+        raise SystemExit("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
+
+    pending = load_pending()
+    if len(pending) < n_ideas:
+        avoid = past_titles() + [p["title"] for p in pending]
+        try:
+            pending += generate_ideas(n_ideas - len(pending), avoid)
+            save_pending(pending)
+        except Exception as e:
+            print(f"Idea generation fail: {e}")
+            if not pending:
+                pending = offline_ideas(n_ideas, avoid)
+                save_pending(pending)
+
+    made, failed, art_failed, ideas_used, remaining = 0, 0, 0, 0, []
+    started = time.time()
+    budget = env_int("RUN_BUDGET_MIN", 25) * 60
+    for idea in pending:
+        idea.setdefault("done", [])
+        todo = [k for k in resolved if k not in idea["done"]]
+        if not todo:
+            continue
+        if ideas_used >= n_ideas or made >= max_products or time.time() - started > budget:
+            remaining.append(idea)
+            continue
+        ideas_used += 1
+        print(f"\n> {idea['slogan']}")
+        try:
+            art = designs.build_art(idea)
+        except Exception as e:
+            print(f"  art FAIL: {e}")
+            art_failed += 1
+            remaining.append(idea)
+            continue
+        if art is None:
+            print(f"  Image nahi mili. Is prompt se image banao aur designs_inbox/{idea['slug']}.png naam se rakho:\n  {idea['art_prompt']}")
+            remaining.append(idea)
+            continue
+        for key in todo:
+            if made >= max_products or time.time() - started > budget:
+                break
+            prod, res = resolved[key]
+            try:
+                row = make_product(idea, art, prod, res, niche, f)
+                log_row(row)
+                idea["done"].append(key)
+                made += row["status"] != "skipped_not_viable"
+                extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
+                print(f"  [{key}] {row['status']}{extra} | {row['note']}")
+            except Exception as e:
+                print(f"  [{key}] FAIL: {e}")
+                failed += 1
+        if [k for k in resolved if k not in idea["done"]]:
+            remaining.append(idea)
+    save_pending(remaining)
+    print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
+    if failed and not made:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
