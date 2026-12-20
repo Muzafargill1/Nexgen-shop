@@ -1,10 +1,5 @@
-"""Main automation: idea -> design (front/back/sleeves) -> Printify product -> price analysis -> (optional publish).
-
-Chalane ke liye: python pipeline.py
-Har idea products.json ke har enabled product (tee, hoodie, sweatshirt...) par banta hai.
-Har product ki asli cost Printify se padh kar price engine fees + tax + margin nikalta hai aur market range ke
-andar price lagata hai. Jo product profit ke saath bik hi nahi sakta wo delete ho jata hai (log mein 'skipped').
-"""
+"""Main automation: idea -> design -> Printify -> price -> (optional publish).
+Self-healing: upload retry, art fallback chain, trends/static fallback, duplicate slogan skip."""
 import base64
 import csv
 import json
@@ -21,6 +16,7 @@ from common import ROOT, env, env_bool, env_int
 OUT = ROOT / "designs_out"
 PENDING = ROOT / "pending_ideas.json"
 LOG = ROOT / "products_log.csv"
+ART_FAIL_LOG = ROOT / "art_failures.csv"
 OUT.mkdir(exist_ok=True)
 designs.INBOX.mkdir(exist_ok=True)
 
@@ -28,7 +24,6 @@ LOG_FIELDS = ["date", "slug", "product_key", "title", "printify_product_id", "st
               "cost_max", "profit_min", "margin_min", "positions", "note", "pin_title", "pin_description"]
 
 
-# ---------- helpers ----------
 def slugify(text):
     return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:50] or "design"
 
@@ -48,8 +43,29 @@ def past_titles():
         return [row.get("title", "") for row in csv.DictReader(f)]
 
 
+def past_slugs():
+    if not LOG.exists():
+        return set()
+    with LOG.open(encoding="utf-8") as f:
+        return {row.get("slug", "") for row in csv.DictReader(f) if row.get("slug")}
+
+
+def _duplicate_slogan(slogan, avoid):
+    slug = slugify(slogan)
+    if slug in past_slugs():
+        return True
+    words = set(re.findall(r"[a-z0-9]+", str(slogan).lower()))
+    if len(words) < 3:
+        return False
+    for t in avoid:
+        tw = set(re.findall(r"[a-z0-9]+", str(t).lower()))
+        if len(words & tw) >= 3:
+            return True
+    return False
+
+
 def log_row(row):
-    if LOG.exists():  # purana format ho to side mein rakh do, naya header banao
+    if LOG.exists():
         with LOG.open(encoding="utf-8") as f:
             header = f.readline().strip().split(",")
         if header != LOG_FIELDS:
@@ -62,7 +78,18 @@ def log_row(row):
         w.writerow({k: row.get(k, "") for k in LOG_FIELDS})
 
 
-# ---------- 1. ideas + listing text ----------
+def log_art_failure(idea, err):
+    new = not ART_FAIL_LOG.exists()
+    try:
+        with ART_FAIL_LOG.open("a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["date", "slug", "error"])
+            if new:
+                w.writeheader()
+            w.writerow({"date": date.today().isoformat(), "slug": idea.get("slug", ""), "error": str(err)[:300]})
+    except OSError:
+        pass
+
+
 def generate_ideas(n, avoid):
     niche = env("NICHE", "funny coffee lovers")
     prompt = f"""You are an Etsy print-on-demand merch strategist. Today is {date.today():%d %B %Y}.
@@ -72,25 +99,25 @@ Create {n} ORIGINAL apparel design ideas that fit this niche and any upcoming se
 Hard rules:
 - NO brand names, trademarks, celebrities, movie/TV/game/song references or famous quotes.
 - slogan: max 6 words, original, easy to read.
-- art_prompt: a bold, simple illustration to go with the slogan. NO text or letters in the art. Flat vector style, centered, plain white background.
-- back_text: 2-5 words for the back print (or empty string).
-- sleeve_text: 1-3 words for a sleeve print (or empty string).
-- title: Etsy SEO title, max 110 characters, natural keywords, no keyword stuffing, do not name the garment type.
-- tags: exactly 13 tags, each max 20 characters.
-- description: 120-180 words, friendly, mention gift ideas. Do not claim specific fabric/material details.
-- pin_title (max 90 chars) and pin_description (max 400 chars) for Pinterest.
+- art_prompt: bold, simple illustration. NO text/letters. Flat vector, centered, plain white background.
+- back_text: 2-5 words or empty. sleeve_text: 1-3 words or empty.
+- title: Etsy SEO max 110 chars, natural, no keyword stuffing, no garment type.
+- tags: exactly 13, each max 20 chars.
+- description: 120-180 words, friendly, mention gift ideas. No specific fabric claims.
+- pin_title (max 90) and pin_description (max 400) for Pinterest.
 
-Avoid ideas similar to these already used: {avoid[:40]}
+Avoid: {avoid[:40]}
 
-Return a JSON list of objects with keys:
-slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title, pin_description"""
+Return JSON list with keys: slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title, pin_description."""
     ideas = common.gemini_json(prompt)
     if isinstance(ideas, dict):
         ideas = ideas.get("ideas", [])
     cleaned = []
     for i in ideas:
         if not isinstance(i, dict) or not all(i.get(k) for k in ("slogan", "art_prompt", "title", "description")):
-            continue  # adhoora idea chhod do
+            continue
+        if _duplicate_slogan(i["slogan"], avoid):
+            continue
         tags, seen = [], set()
         for t in i.get("tags", []):
             t = str(t).strip()[:20]
@@ -105,10 +132,61 @@ slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title,
     return cleaned[:n]
 
 
-# ---------- 2. Printify ----------
+def static_ideas(n, niche):
+    templates = [
+        ("Coffee First", "bold flat vector coffee cup with steam", "Then Everything Else", "Brew"),
+        ("Powered By Caffeine", "energetic lightning bolt and coffee bean, flat vector", "No Sleep Club", "Caffeine"),
+        ("Weekend Forecast", "sun, coffee cup and chill vibes, flat vector", "Coffee And Chill", "Chill"),
+        ("Professional Overthinker", "brain with gears and coffee, flat vector", "Thinking Cap On", "Overthink"),
+    ]
+    base = (niche or "coffee lover").strip()
+    out = []
+    for i in range(n):
+        slogan, art_prompt, back, sleeve = templates[i % len(templates)]
+        tags, seen = [], set()
+        for t in [base[:20], "funny gift", "gift idea", "coffee lover", "caffeine", "morning", "espresso",
+                  "latte", "mug", "hoodie", "tshirt", "present", "sarcastic"]:
+            t = str(t).strip()[:20]
+            if t and t.lower() not in seen:
+                seen.add(t.lower())
+                tags.append(t)
+        while len(tags) < 13:
+            tags.append(f"gift{len(tags)}")
+        out.append({
+            "slogan": slogan, "art_prompt": art_prompt, "back_text": back, "sleeve_text": sleeve,
+            "title": f"{slogan} Funny {base.title()} Gift Idea"[:140],
+            "tags": tags[:13],
+            "description": (f"A fun {base} design for lovers of this theme. Great as a birthday, holiday or everyday gift. "
+                            "Soft, comfortable everyday wear. Printed on demand and shipped with care. "
+                            "Perfect present for friends, family and coworkers who enjoy this niche."),
+            "pin_title": f"{slogan} Gift Idea"[:90],
+            "pin_description": f"Funny {base} gift idea for lovers. Great present for birthdays and holidays."[:400],
+            "slug": slugify(f"{slogan}-{date.today().isoformat()}"),
+            "done": [],
+        })
+    return out[:n]
+
+
 def upload_image(path):
     data = base64.b64encode(path.read_bytes()).decode()
-    return common.printify("POST", "/uploads/images.json", json={"file_name": path.name, "contents": data})["id"]
+    payload = {"file_name": path.name, "contents": data}
+    last = "unknown"
+    for attempt in range(4):
+        try:
+            res = common.printify("POST", "/uploads/images.json", json=payload)
+            if isinstance(res, dict) and res.get("id"):
+                return res["id"]
+            last = f"jawab mein id nahi mila: {str(res)[:120]}"
+        except Exception as e:
+            last = str(e)
+            low = last.lower()
+            if "401" in low or "403" in low or "404" in low:
+                raise
+        try:
+            time.sleep(5 * (attempt + 1))
+        except Exception:
+            pass
+    raise RuntimeError(f"image upload fail: {last}")
 
 
 def print_areas(variant_ids, images):
@@ -134,7 +212,7 @@ def shop_id():
 def create_product(idea, prod, res, images, provisional_price, include_all=False):
     price = int(round(provisional_price * 100))
     ids = list(res["variant_ids"])
-    if include_all:  # saare provider variants listed, jo chahiye wahi enabled
+    if include_all:
         all_ids = list(res.get("all_variant_ids") or ids)
         wanted = set(ids)
         variants = [{"id": v, "price": price, "is_enabled": v in wanted} for v in all_ids]
@@ -160,19 +238,17 @@ def is_variant_mismatch(e):
 
 
 def diagnose_mismatch(res):
-    """Printify variants ko nahi maanta: live list se compare karke batao."""
     try:
         data = common.printify("GET", f"/catalog/blueprints/{res['blueprint_id']}/print_providers/{res['provider_id']}/variants.json")
         live = {v["id"] for v in data.get("variants", [])}
         sent = set(res["variant_ids"])
         print(f"  DIAGNOSE: blueprint {res['blueprint_id']} provider {res['provider_id']}: bheje {len(sent)} variant, "
-              f"Printify ki live list mein {len(live)}, live mein nahi mile: {sorted(sent - live)[:8]}")
+              f"live {len(live)}, missing: {sorted(sent - live)[:8]}")
     except Exception as e:
         print(f"  DIAGNOSE fail: {e}")
 
 
 def create_with_recovery(idea, prod, res, images, price):
-    """Variant mismatch (8251) aaye to: (1) fresh catalog, (2) saare variants ke saath. Returns product; res update ho jata hai."""
     try:
         return create_product(idea, prod, res, images, price)
     except RuntimeError as e:
@@ -201,7 +277,7 @@ def create_with_recovery(idea, prod, res, images, price):
                 raise e2
             names = {v[0] for v in alt["positions"].values()}
             imgs = {k: v for k, v in images.items() if k in names} or images
-            product = create_product(idea, prod, alt, imgs, price)  # fail ho to error upar jayega
+            product = create_product(idea, prod, alt, imgs, price)
             fresh = alt
     res.clear()
     res.update(fresh)
@@ -213,9 +289,7 @@ def publish_product(product_id):
     common.printify("POST", f"/shops/{shop_id()}/products/{product_id}/publish.json", json=flags)
 
 
-# ---------- 3. price analysis ----------
 def analyze_variants(variants, res, market, f):
-    """Har enabled variant ki asli cost se price. Returns (decisions{id: decision}, cost_known)."""
     decisions, cost_known = {}, True
     cache = {}
     for v in variants:
@@ -235,7 +309,6 @@ def analyze_variants(variants, res, market, f):
 
 
 def apply_prices(product, decisions):
-    """Viable variants ko price do, baaki disable karo."""
     variants = []
     for v in product["variants"]:
         d = decisions.get(v["id"])
@@ -247,7 +320,6 @@ def apply_prices(product, decisions):
 
 
 def make_product(idea, art, prod, res, niche, f):
-    """Ek idea ko ek product type par banao. Returns log row."""
     color = designs.text_color_for(prod["colors"])
     wanted = [p for p in prod.get("positions", ["front"]) if p in res["positions"]]
     if "front" not in wanted:
@@ -273,7 +345,6 @@ def make_product(idea, art, prod, res, niche, f):
 
     viable = [d for d in decisions.values() if d["viable"]]
     if cost_known and decisions and not viable and len(shown) > 1:
-        # extra print areas (back/sleeves) ki wajah se mehnga ho gaya: sirf front par try karo
         front_name = next(k for k in images if find_position([k], "front"))
         updated = common.printify("PUT", f"/shops/{shop_id()}/products/{pid}.json",
                                   json={"print_areas": print_areas(res["variant_ids"], {front_name: images[front_name]})})
@@ -313,9 +384,7 @@ def make_product(idea, art, prod, res, niche, f):
     return row
 
 
-# ---------- main ----------
 def check_shop():
-    """Shuru mein hi shop ID resolve/check karo (galat ho to sahi list ke saath ruk jao)."""
     return common.shop_id()
 
 
@@ -341,15 +410,22 @@ def main():
     pending = load_pending()
     if len(pending) < n_ideas:
         avoid = past_titles() + [p["title"] for p in pending]
+        need = n_ideas - len(pending)
         try:
-            pending += generate_ideas(n_ideas - len(pending), avoid)
-            save_pending(pending)
-        except Exception as e:  # Gemini busy ho to bhi purane pending items chalte rahein
+            pending += generate_ideas(need, avoid)
+        except Exception as e:
             print(f"Idea generation fail: {e}")
-            if not pending:
-                raise SystemExit("Aaj koi idea nahi bana. Agle run mein dobara try hoga.")
+        need = n_ideas - len(pending)
+        if need > 0:
+            try:
+                import trends
+                pending += trends.ideas_from_trends(need, niche)
+            except Exception as e:
+                print(f"Trends idea fallback fail: {e}")
+                pending += static_ideas(need, niche)
+        save_pending(pending)
 
-    made, failed, ideas_used, remaining = 0, 0, 0, []
+    made, failed, art_failed, ideas_used, remaining = 0, 0, 0, 0, []
     started = time.time()
     budget = env_int("RUN_BUDGET_MIN", 25) * 60
     for idea in pending:
@@ -366,11 +442,13 @@ def main():
             art = designs.build_art(idea)
         except Exception as e:
             print(f"  art FAIL: {e}")
-            failed += 1
+            art_failed += 1
+            log_art_failure(idea, e)
             remaining.append(idea)
             continue
         if art is None:
             print(f"  Image nahi mili. Is prompt se image banao aur designs_inbox/{idea['slug']}.png naam se rakho:\n  {idea['art_prompt']}")
+            art_failed += 1
             remaining.append(idea)
             continue
         for key in todo:
@@ -384,14 +462,14 @@ def main():
                 made += row["status"] != "skipped_not_viable"
                 extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
                 print(f"  [{key}] {row['status']}{extra} | {row['note']}")
-            except Exception as e:  # ek product fail ho to baaki chalte rahein
+            except Exception as e:
                 print(f"  [{key}] FAIL: {e}")
                 failed += 1
         if [k for k in resolved if k not in idea["done"]]:
             remaining.append(idea)
     save_pending(remaining)
-    print(f"\nKhatam: {made} product ban gaye, {failed} fail, {len(remaining)} idea pending.")
-    if failed and not made:  # kuch bana hi nahi aur errors aaye: step red dikhe taaki pata chale
+    print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
+    if failed and not made:
         raise SystemExit(1)
 
 
