@@ -141,9 +141,13 @@ _GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaa
 def _gemini(prompt, as_json, search=False):
     if _GEMINI["dead"]:
         raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
+    api_key = env("GEMINI_API_KEY") or ""
+    if not api_key:
+        _GEMINI["dead"] = "GEMINI_API_KEY khali hai"
+        raise GeminiUnavailable("GEMINI_API_KEY khali hai (offline fallback use hoga)")
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
     fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
-    headers = {"x-goog-api-key": env("GEMINI_API_KEY", required=True)}
+    headers = {"x-goog-api-key": api_key}
     max_wait = env_int("GEMINI_MAX_WAIT_SEC", 150)
     started, last_error = time.time(), "unknown error"
     for attempt in range(6):
