@@ -1,6 +1,6 @@
 {
   "tee|funny coffee lovers": {
-    "ts": 1797697460.5575387,
+    "ts": 1797785614.7065344,
     "range": {
       "low": 19.99,
       "typical": 26.0,
@@ -9,7 +9,7 @@
     "src": "default"
   },
   "hoodie|funny coffee lovers": {
-    "ts": 1797697467.5816278,
+    "ts": 1797785623.7045462,
     "range": {
       "low": 34.99,
       "typical": 44.0,
@@ -18,7 +18,7 @@
     "src": "default"
   },
   "sweatshirt|funny coffee lovers": {
-    "ts": 1797697476.975846,
+    "ts": 1797785631.664244,
     "range": {
       "low": 29.99,
       "typical": 38.0,
