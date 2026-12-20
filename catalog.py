@@ -9,6 +9,7 @@ from common import ROOT, env
 PRODUCTS_FILE = ROOT / "products.json"
 CACHE = ROOT / "catalog_cache.json"
 CACHE_DAYS = 14
+CACHE_VERSION = 2
 
 
 def load_products():
@@ -106,11 +107,12 @@ def shipping_usd(bp, pp, prod):
 
 def _signature(prod):
     keys = ("blueprint_id", "provider_id", "title_has", "title_not", "colors", "sizes", "positions")
-    return hashlib.md5(json.dumps({k: prod.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()
+    payload = {k: prod.get(k) for k in keys}
+    payload["_cache_version"] = CACHE_VERSION
+    return hashlib.md5(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 def resolve(prod, use_cache=True, exclude_providers=()):
-    """Returns dict with ALL provider variant IDs (no 100 cap) so Printify 8251 never triggers."""
     cache = {}
     try:
         cache = json.loads(CACHE.read_text(encoding="utf-8"))
@@ -168,9 +170,7 @@ def resolve(prod, use_cache=True, exclude_providers=()):
             chosen_ids = [v["id"] for v in chosen]
             chosen_set = set(chosen_ids)
             other_ids = [v["id"] for v in all_variants if v["id"] not in chosen_set]
-            # deduplicate preserving order, NO [:100] slice!
-            seen = set()
-            all_ids = []
+            seen, all_ids = set(), []
             for vid in chosen_ids + other_ids:
                 if vid not in seen:
                     seen.add(vid)
