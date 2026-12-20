@@ -1,8 +1,6 @@
 """Design banana: self-healing image generation.
-
 Chain: manual inbox -> Pollinations (turbo -> flux, 402/401/403 par turant fallback) -> HF_TOKEN
-       -> Pinterest trending prompt -> FALLBACK_IMAGE_URLS -> procedural art (never fails).
-"""
+       -> Pinterest trending prompt -> FALLBACK_IMAGE_URLS -> procedural art (never fails)."""
 import glob
 import hashlib
 import random
@@ -17,7 +15,7 @@ from common import ROOT, env
 
 INBOX = ROOT / "designs_inbox"
 MAX_SIDE = 4800
-MAX_BYTES = 3_500_000
+MAX_BYTES = 900_000
 DARK_WORDS = ("black", "navy", "dark", "forest", "maroon", "charcoal", "brown", "royal", "purple", "burgundy",
               "bottle", "military", "indigo", "midnight", "graphite", "espresso", "storm", "heather navy")
 FONT_CANDIDATES = [
@@ -163,7 +161,7 @@ def _pollinations_art(prompt):
             continue
         if r.status_code in (401, 402, 403, 404):
             last = f"{model or 'default'} {r.status_code}: {r.text[:100]}"
-            break  # turant next provider par jao
+            break
         if r.status_code >= 400:
             last = f"{model or 'default'} {r.status_code}: {r.text[:120]}"
             continue
@@ -341,7 +339,7 @@ def compose_position(position, idea, art, size, color):
 
 
 def save_png(img, path):
-    for _ in range(6):
+    for _ in range(8):
         img.save(path, optimize=True)
         if path.stat().st_size < MAX_BYTES:
             return path
