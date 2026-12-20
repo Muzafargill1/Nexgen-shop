@@ -88,7 +88,7 @@ def _research(prod, niche):
     d = prod["market"]
     prompt = (
         f"What do print-on-demand {prod['label']} products with '{niche}' style designs typically sell for on Etsy "
-        f"right now in USD (normal retail listing prices like $20-$60, NOT wholesale, NOT $1-$3)? "
+        f"right now in USD (normal retail listing prices like $15-$60, not wholesale, not $1-$3)? "
         f"Use current search results. Reply with ONLY one JSON object: "
         f'{{"low": number, "typical": number, "high": number}} where low is about the 20th percentile, '
         f"typical the median and high about the 80th percentile."
