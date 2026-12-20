@@ -50,7 +50,7 @@ def env_bool(name, default=False):
 def _clean_token(tok):
     tok = str(tok or "").strip()
     tok = re.sub(r"^bearer\s+", "", tok, flags=re.I).strip("\"' \n\r\t")
-    return re.sub(r"\s+", "", tok)
+    return re.sub(r"\s+", "", tok)  # beech ki spaces/newlines bhi hata do
 
 
 def _printify_tokens():
@@ -116,10 +116,17 @@ def printify(method, path, **kwargs):
             "Content-Type": "application/json",
             "User-Agent": "pod-autopilot",
         }
-        r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
+        try:
+            r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
+        except requests.RequestException as e:
+            last = f"network: {e}"
+            time.sleep(5 * (attempt + 1))
+            continue
+
         text = r.text if isinstance(r.text, str) else ""
         low = text.lower()
 
+        # 401: token rotate ya OAuth refresh
         if r.status_code == 401:
             last = f"401: {text[:300]}"
             if token_idx + 1 < len(tokens):
@@ -216,12 +223,6 @@ class GeminiUnavailable(RuntimeError):
 _GEMINI = {"dead": ""}
 _OPENROUTER = {"dead": ""}
 
-# Gemini text/analysis model IDs (aapke diye hue):
-# primary: gemini-2.5-flash
-# fallback 1: gemini-3.5-flash-lite
-# fallback 2: gemini-3.8-flash
-_DEFAULT_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.5-flash-lite,gemini-3.8-flash"
-
 
 def _gemini_google(prompt, as_json, search=False):
     if _GEMINI["dead"]:
@@ -231,21 +232,26 @@ def _gemini_google(prompt, as_json, search=False):
         _GEMINI["dead"] = "GEMINI_API_KEY khali hai"
         raise GeminiUnavailable("GEMINI_API_KEY khali hai")
 
-    raw = env("GEMINI_MODELS") or env("GEMINI_MODEL") or _DEFAULT_GEMINI_MODELS
-    models = [m.strip() for m in str(raw).split(",") if m.strip()]
-    if env("GEMINI_FALLBACK_MODEL"):
-        fb = env("GEMINI_FALLBACK_MODEL").strip()
-        if fb and fb not in models:
-            models.append(fb)
-    if not models:
-        models = _DEFAULT_GEMINI_MODELS.split(",")
+    # Primary/fallback wahi rakhe jo tests aur settings.env expect karte hain
+    primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    extra_raw = env("GEMINI_MODELS") or "gemini-2.5-flash,gemini-3.8-flash"
+    extra = [m.strip() for m in str(extra_raw).split(",") if m.strip()]
+
+    models = []
+    for m in [primary, fallback] + extra:
+        if m and m not in models:
+            models.append(m)
 
     headers = {"x-goog-api-key": api_key}
     max_wait = env_int("GEMINI_MAX_WAIT_SEC", 120)
     started, last_error = time.time(), "unknown error"
 
-    for model in models:
-        for attempt in range(2):
+    for m_idx, model in enumerate(models):
+        # primary/fallback: 3 attempts; extra models: 1-2 attempts
+        tries = 3 if m_idx < 2 else 2
+        model_dead = False
+        for attempt in range(tries):
             if time.time() - started > max_wait:
                 break
             body = {"contents": [{"parts": [{"text": prompt}]}]}
@@ -253,6 +259,7 @@ def _gemini_google(prompt, as_json, search=False):
                 body["tools"] = [{"google_search": {}}]
             elif as_json:
                 body["generationConfig"] = {"responseMimeType": "application/json"}
+            # Note: temperature/top_p/top_k jaan bujh kar nahi bheje jaate
             try:
                 r = requests.post(f"{GEMINI_BASE}/{model}:generateContent", headers=headers, json=body, timeout=120)
             except requests.RequestException as e:
@@ -269,6 +276,7 @@ def _gemini_google(prompt, as_json, search=False):
                 raise GeminiUnavailable(f"Gemini {r.status_code}: {r.text[:200]}")
             if r.status_code == 404:
                 last_error = f"{model} 404 model not found"
+                model_dead = True
                 break
             if r.status_code == 429:
                 flat = r.text.lower().replace(" ", "").replace("_", "")
@@ -276,7 +284,7 @@ def _gemini_google(prompt, as_json, search=False):
                 if "perday" in flat:
                     _GEMINI["dead"] = "daily quota khatam"
                     raise GeminiUnavailable(f"Gemini daily quota khatam ({model})")
-                time.sleep(15)
+                time.sleep(15 * (attempt + 1))
                 continue
             if r.status_code in (500, 502, 503, 504):
                 last_error = f"{model} {r.status_code}: {r.text[:150]}"
@@ -300,6 +308,8 @@ def _gemini_google(prompt, as_json, search=False):
                     last_error = f"{model}: JSON galat aaya"
                     continue
             return text.strip()
+        if model_dead:
+            continue
 
     _GEMINI["dead"] = "available nahi"
     raise GeminiUnavailable(f"Gemini abhi available nahi: {last_error}")
