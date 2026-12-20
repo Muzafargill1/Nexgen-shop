@@ -4,3 +4,5 @@ date,problem,decision,detail
 2026-12-20,low_ideas,refill_failed,trends/static ne ideas nahi diye
 2026-12-20,no_live_products,recommend_publish,koi product Etsy par live nahi; AUTO_PUBLISH=true ya HEAL_PUBLISH_DRAFTS=true karo
 2026-12-20,image_failures,trends_and_procedural_fallback,"2 art failure recent; procedural fallback active, trends refresh"
+2026-12-20,no_live_products,recommend_publish,koi product Etsy par live nahi; AUTO_PUBLISH=true ya HEAL_PUBLISH_DRAFTS=true karo
+2026-12-20,image_failures,trends_and_procedural_fallback,"3 art failure recent; procedural fallback active, trends refresh"
