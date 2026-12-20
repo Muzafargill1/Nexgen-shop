@@ -1,6 +1,8 @@
-"""Design banana: AI art (free), front/back/sleeve ke liye har print area ke size ke hisaab se image."""
+"""Design banana: Gemini Image / OpenRouter Image -> Pollinations -> local fallback."""
+import base64
 import glob
 import random
+import re
 import time
 from io import BytesIO
 from urllib.parse import quote
@@ -21,6 +23,12 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
 ]
+
+_IMG_AI = {"gemini_dead": False, "openrouter_dead": False}
+
+# Aapke diye hue image model IDs (priority order):
+# gemini-nano-banana-3 -> gemini-3-pro-image
+_DEFAULT_GEMINI_IMAGE_MODELS = "gemini-nano-banana-3,gemini-3-pro-image"
 
 
 # ---------- fonts / colors ----------
@@ -56,9 +64,204 @@ def canvas_size(w, h):
     return max(int(w * k), 200), max(int(h * k), 200)
 
 
+# ---------- AI image helpers ----------
+def _clean_key(k):
+    return re.sub(r"\s+", "", str(k or "").strip().strip("\"'"))
+
+
+def _gemini_image_models():
+    raw = env("GEMINI_IMAGE_MODELS") or env("GEMINI_IMAGE_MODEL") or _DEFAULT_GEMINI_IMAGE_MODELS
+    return [m.strip() for m in str(raw).split(",") if m.strip()]
+
+
+def _gemini_image(prompt):
+    key = _clean_key(env("GEMINI_API_KEY") or "")
+    if not key:
+        _IMG_AI["gemini_dead"] = True
+        return None
+
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    full_prompt = prompt + ", no text, no letters, isolated on plain white background, flat vector style, centered, high detail"
+
+    for model in _gemini_image_models():
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = {
+            "contents": [{"parts": [{"text": full_prompt}]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+        }
+        try:
+            r = requests.post(url, headers=headers, json=body, timeout=150)
+        except Exception as e:
+            print(f"  gemini image network fail ({model}): {str(e)[:100]}")
+            continue
+        if r.status_code == 404:
+            print(f"  gemini image model not found: {model}")
+            continue
+        if r.status_code >= 400:
+            print(f"  gemini image fail {r.status_code} ({model}): {r.text[:140]}")
+            if r.status_code in (400, 401, 403):
+                _IMG_AI["gemini_dead"] = True
+                return None
+            continue
+        try:
+            data = r.json()
+            parts = data["candidates"][0]["content"]["parts"]
+        except Exception as e:
+            print(f"  gemini image parse fail ({model}): {str(e)[:100]}")
+            continue
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                try:
+                    raw = base64.b64decode(inline["data"])
+                    img = Image.open(BytesIO(raw))
+                    print(f"  art: Gemini image ({model})")
+                    return img
+                except Exception as e:
+                    print(f"  gemini image decode fail: {str(e)[:80]}")
+        print(f"  gemini image: jawab mein image nahi mili ({model})")
+
+    _IMG_AI["gemini_dead"] = True
+    return None
+
+
+def _extract_openrouter_image(data):
+    try:
+        msg = data["choices"][0]["message"]
+    except Exception:
+        return None
+
+    def from_url(url):
+        if isinstance(url, str) and url.startswith("data:image"):
+            try:
+                b64 = url.split(",", 1)[1]
+                return Image.open(BytesIO(base64.b64decode(b64)))
+            except Exception:
+                return None
+        return None
+
+    imgs = msg.get("images") or []
+    for item in imgs:
+        if not isinstance(item, dict):
+            continue
+        url = None
+        if isinstance(item.get("image_url"), dict):
+            url = item["image_url"].get("url")
+        elif isinstance(item.get("url"), str):
+            url = item["url"]
+        img = from_url(url)
+        if img:
+            return img
+        if item.get("b64_json"):
+            try:
+                return Image.open(BytesIO(base64.b64decode(item["b64_json"])))
+            except Exception:
+                pass
+
+    content = msg.get("content")
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "image_url":
+                iu = item.get("image_url")
+                url = iu.get("url") if isinstance(iu, dict) else None
+                img = from_url(url)
+                if img:
+                    return img
+    return None
+
+
+def _openrouter_image(prompt):
+    key = _clean_key(env("OPENROUTER_API_KEY") or "")
+    if not key:
+        _IMG_AI["openrouter_dead"] = True
+        return None
+
+    raw_models = env("OPENROUTER_IMAGE_MODELS") or (
+        "google/gemini-2.5-flash-image-preview,"
+        "google/gemini-2.5-flash-image,"
+        "google/gemini-2.0-flash-exp:free,"
+        "black-forest-labs/flux-schnell"
+    )
+    models = [m.strip() for m in str(raw_models).split(",") if m.strip()]
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": env("OPENROUTER_REFERER", "https://github.com"),
+        "X-Title": "pod-autopilot",
+    }
+    full_prompt = prompt + ", no text, no letters, isolated on plain white background, flat vector style, centered, high detail"
+
+    for model in models:
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": full_prompt}],
+            "modalities": ["image", "text"],
+        }
+        try:
+            r = requests.post(OPENROUTER_BASE_URL, headers=headers, json=body, timeout=150)
+        except Exception as e:
+            print(f"  openrouter image network fail ({model}): {str(e)[:80]}")
+            continue
+        if r.status_code >= 400:
+            print(f"  openrouter image fail {r.status_code} ({model}): {r.text[:120]}")
+            if r.status_code in (401, 402, 403):
+                _IMG_AI["openrouter_dead"] = True
+                return None
+            continue
+        try:
+            data = r.json()
+        except Exception:
+            continue
+        img = _extract_openrouter_image(data)
+        if img:
+            print(f"  art: OpenRouter image ({model})")
+            return img
+
+    # dynamic discovery of image-capable models
+    try:
+        mr = requests.get("https://openrouter.ai/api/v1/models",
+                          headers={"Authorization": f"Bearer {key}"}, timeout=30)
+        if mr.status_code < 400:
+            items = mr.json().get("data", [])
+            dyn = []
+            for m in items:
+                if not isinstance(m, dict):
+                    continue
+                arch = m.get("architecture") or {}
+                modality = str(arch.get("modality") or "")
+                mid = str(m.get("id") or "")
+                if "image" in modality and "->image" in modality:
+                    dyn.append(mid)
+            dyn.sort(key=lambda x: 0 if x.endswith(":free") else 1)
+            for model in dyn[:5]:
+                body = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": full_prompt}],
+                    "modalities": ["image", "text"],
+                }
+                try:
+                    r = requests.post(OPENROUTER_BASE_URL, headers=headers, json=body, timeout=150)
+                except Exception:
+                    continue
+                if r.status_code >= 400:
+                    continue
+                try:
+                    data = r.json()
+                except Exception:
+                    continue
+                img = _extract_openrouter_image(data)
+                if img:
+                    print(f"  art: OpenRouter image ({model})")
+                    return img
+    except Exception:
+        pass
+
+    _IMG_AI["openrouter_dead"] = True
+    return None
+
+
 # ---------- art ----------
 def fallback_art(idea):
-    """Jab AI image service (Pollinations) 402/503 de to local clean graphic banao."""
     img = Image.new("RGBA", (1024, 1024), (255, 255, 255, 255))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([70, 70, 954, 954], radius=48, outline=(30, 30, 30, 255), width=14)
@@ -71,30 +274,22 @@ def fallback_art(idea):
     return img
 
 
-def build_art(idea):
-    manual = INBOX / f"{idea['slug']}.png"
-    if manual.exists():
-        return Image.open(manual)
-    if env("IMAGE_PROVIDER", "pollinations") != "pollinations":
-        return fallback_art(idea)
-
-    prompt = idea["art_prompt"] + ", no text, no letters, isolated on plain white background"
+def _pollinations_image(prompt):
     token = env("POLLINATIONS_TOKEN") or ""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     models = ["flux", "turbo"]
     last = "unknown"
-
-    for attempt in range(5):
-        model = models[min(attempt // 3, len(models) - 1)]
+    for attempt in range(4):
+        model = models[min(attempt // 2, len(models) - 1)]
         params = {"width": 1024, "height": 1024, "nologo": "true", "model": model,
                   "seed": random.randint(1, 10**6)}
         if not token:
             params["referrer"] = "pod-autopilot"
         try:
-            time.sleep(16 if attempt == 0 else min(90, 20 + 15 * attempt))
+            time.sleep(16 if attempt == 0 else min(60, 20 + 10 * attempt))
             r = requests.get(
                 "https://image.pollinations.ai/prompt/" + quote(prompt),
-                params=params, headers=headers, timeout=240,
+                params=params, headers=headers, timeout=180,
             )
         except requests.RequestException as e:
             last = f"network: {e}"
@@ -107,8 +302,38 @@ def build_art(idea):
         except Exception as e:
             last = f"bad image: {e}"
             continue
+    print(f"  pollinations fail ({last})")
+    return None
 
-    print(f"  art AI fail ({last}) -> local fallback art use kar raha hoon")
+
+def build_art(idea):
+    manual = INBOX / f"{idea['slug']}.png"
+    if manual.exists():
+        return Image.open(manual)
+
+    prompt = idea["art_prompt"] + ", no text, no letters, isolated on plain white background"
+
+    # 1) Gemini image (gemini-nano-banana-3 / gemini-3-pro-image)
+    if not _IMG_AI["gemini_dead"]:
+        img = _gemini_image(prompt)
+        if img:
+            return img
+
+    # 2) OpenRouter image
+    if not _IMG_AI["openrouter_dead"]:
+        img = _openrouter_image(prompt)
+        if img:
+            return img
+
+    # 3) Pollinations
+    if env("IMAGE_PROVIDER", "pollinations") == "pollinations":
+        img = _pollinations_image(prompt)
+        if img:
+            print("  art: Pollinations image")
+            return img
+
+    # 4) local fallback
+    print("  art: local fallback art")
     return fallback_art(idea)
 
 
