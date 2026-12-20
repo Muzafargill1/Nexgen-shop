@@ -1,6 +1,6 @@
 """Design banana: self-healing image generation.
 
-Chain: manual inbox -> Pollinations (turbo -> flux, catch ALL errors including 402) -> HF_TOKEN
+Chain: manual inbox -> Pollinations (turbo -> flux, 402/401/403 par turant fallback) -> HF_TOKEN
        -> Pinterest trending prompt -> FALLBACK_IMAGE_URLS -> procedural art (never fails).
 """
 import glob
@@ -73,9 +73,7 @@ def _valid_image(img):
         if len(set(pixels)) < 5:
             return False
         white = sum(1 for r, g, b in pixels if r > 240 and g > 240 and b > 240)
-        if white == len(pixels):
-            return False
-        if white / len(pixels) > 0.95:
+        if white == len(pixels) or white / len(pixels) > 0.95:
             return False
         return True
     except Exception:
@@ -83,7 +81,6 @@ def _valid_image(img):
 
 
 def _procedural_art(idea):
-    """Always valid: deterministic abstract shapes, white bg, >= 5 colors."""
     seed_str = str(idea.get("art_prompt", idea.get("slogan", "pod")))
     seed = int(hashlib.md5(seed_str.encode()).hexdigest()[:8], 16)
     rng = random.Random(seed)
@@ -141,10 +138,9 @@ def _hf_art(prompt):
 
 
 def _pollinations_art(prompt):
-    """Catch ALL HTTP errors (including 402). Try turbo first (free tier), then flux."""
     token = env("POLLINATIONS_TOKEN") or ""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    models = ["turbo", "flux", None]  # None = default endpoint model
+    models = ["turbo", "flux", None]
     waits = [2, 8, 20, 40, 60]
     last = "unknown"
     for attempt in range(5):
@@ -165,6 +161,9 @@ def _pollinations_art(prompt):
         except Exception as e:
             last = f"network: {str(e)[:100]}"
             continue
+        if r.status_code in (401, 402, 403, 404):
+            last = f"{model or 'default'} {r.status_code}: {r.text[:100]}"
+            break  # turant next provider par jao
         if r.status_code >= 400:
             last = f"{model or 'default'} {r.status_code}: {r.text[:120]}"
             continue
@@ -206,7 +205,6 @@ def _pinterest_trend_art():
 
 
 def build_art(idea):
-    """NEVER raises. Always returns valid Image."""
     try:
         manual = INBOX / f"{idea['slug']}.png"
         if manual.exists():
