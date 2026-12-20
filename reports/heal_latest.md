@@ -1,6 +1,6 @@
 # Self-heal report 2026-12-20
 
-- Products: 33 (Etsy live: 0)
+- Products: 42 (Etsy live: 0)
 - Orders: 0
 - Pending ideas: 2
 - Recent image failures: 3
