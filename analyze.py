@@ -1,8 +1,4 @@
-"""Sales diagnosis: kahan problem hai? Printify (products + orders) aur optional Etsy (views/favorites) se.
-
-Chalane ke liye: python analyze.py
-Output: reports/report_latest.md (+ date wali copy). NOTIFY=true ho to email/WhatsApp par summary jaati hai.
-"""
+"""Sales diagnosis + stuck order monitor."""
 import csv
 import json
 from datetime import date, datetime, timezone
@@ -16,7 +12,6 @@ REPORTS = ROOT / "reports"
 BAD_ORDER = ("on-hold", "canceled", "cancelled", "payment-not-received", "has-issues")
 
 
-# ---------- data ----------
 def _pages(path, key="data", max_pages=6):
     items, page = [], 1
     while page <= max_pages:
@@ -37,7 +32,6 @@ def fetch_orders():
 
 
 def fetch_etsy():
-    """{listing_id(str): {...}}. Etsy key na ho to khali."""
     if not (env("ETSY_API_KEY") and env("ETSY_SHOP_ID")):
         return {}
     out, offset = {}, 0
@@ -55,7 +49,6 @@ def fetch_etsy():
 
 
 def load_log_map():
-    """printify_product_id -> log row (product_key, price etc.)"""
     if not LOG.exists():
         return {}
     with LOG.open(encoding="utf-8") as f:
@@ -84,9 +77,20 @@ def orders_by_product(orders):
     return stats
 
 
-# ---------- rules ----------
+def stuck_orders(orders):
+    limit = env_int("STUCK_ORDER_DAYS", 10)
+    out = []
+    for o in orders:
+        status = str(o.get("status", "")).lower()
+        if status in ("in-production", "pending"):
+            age = age_days(o.get("created_at"))
+            if age > limit:
+                out.append({"id": str(o.get("id", ""))[:8], "status": status, "age": age,
+                            "title": str(o.get("title", ""))[:40]})
+    return out
+
+
 def diagnose(product, etsy, ord_stats, log_row, market_high):
-    """Returns list of (severity, text). severity: high/medium/info."""
     issues = []
     pid = str(product.get("id"))
     ext = product.get("external") or {}
@@ -96,7 +100,7 @@ def diagnose(product, etsy, ord_stats, log_row, market_high):
     if not ext.get("id"):
         if age >= 1:
             issues.append(("high", f"Etsy par publish nahi hua ({age} din se draft). Printify mein Publish dabao, ya AUTO_PUBLISH=true karo."))
-        return issues  # publish hi nahi hua to baaki checks bekaar
+        return issues
 
     e = etsy.get(str(ext["id"]))
     if e:
@@ -133,11 +137,17 @@ def build_report(products, orders, etsy, log_map, market_highs):
         rows.append({"id": pid, "title": p.get("title", "")[:80], "key": lr.get("product_key", ""),
                      "orders": ord_stats.get(pid, {}).get("qty", 0), "issues": issues})
     total_orders = sum(r["orders"] for r in rows)
+    stuck = stuck_orders(orders)
     head = [f"# Sales report {date.today().isoformat()}", "",
             f"- Products: {len(products)} (Etsy par published: {published})",
             f"- Total orders (recent): {total_orders}",
             f"- Etsy stats: {'mile' if etsy else 'nahi mile (ETSY_API_KEY/ETSY_SHOP_ID set karo)'}",
             f"- Problems: {counts['high']} bade, {counts['medium']} medium", ""]
+    if stuck:
+        head.append(f"- ⚠️ **{len(stuck)} order(s) stuck** > {env_int('STUCK_ORDER_DAYS', 10)} din se production/pending mein:")
+        for s in stuck[:5]:
+            head.append(f"  - Order `{s['id']}` '{s['title']}' — {s['age']} din se `{s['status']}`")
+        head.append("")
     if not products:
         head.append("Printify shop mein koi product nahi. Pehle pipeline chalao.")
     elif published == 0:
@@ -152,7 +162,6 @@ def build_report(products, orders, etsy, log_map, market_highs):
 
 
 def action_plan(rows, counts):
-    """Gemini se chhota Hinglish action plan; fail ho to rule based."""
     flat = [f"{r['title']}: " + " | ".join(t for _, t in r["issues"]) for r in rows if r["issues"]][:15]
     if not flat:
         return "Abhi koi bada masla nahi dikha. Naye designs banate raho aur Pinterest par daalo."
@@ -166,7 +175,6 @@ def action_plan(rows, counts):
 
 
 def recent_actions(limit=10):
-    """Flop fixer ne haal mein kya kiya (flop_log.csv)."""
     path = ROOT / "flop_log.csv"
     if not path.exists():
         return ""
