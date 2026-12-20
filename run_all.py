@@ -14,6 +14,7 @@ import common
 
 ROOT = Path(__file__).parent
 SUMMARY = os.getenv("GITHUB_STEP_SUMMARY")
+_SUMMARY_WRITTEN = False
 
 
 def say(msg=""):
@@ -21,9 +22,13 @@ def say(msg=""):
 
 
 def write_summary(text):
-    if SUMMARY:
-        with open(SUMMARY, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
+    global _SUMMARY_WRITTEN
+    if not SUMMARY:
+        return
+    mode = "a" if _SUMMARY_WRITTEN else "w"
+    with open(SUMMARY, mode, encoding="utf-8") as f:
+        f.write(text + "\n")
+    _SUMMARY_WRITTEN = True
 
 
 def run(cmd, cwd=None):
@@ -31,6 +36,7 @@ def run(cmd, cwd=None):
 
 
 def preflight():
+    """Returns True/False (bool) — tests isi par based hain."""
     token = common.clean_secret(common.env("PRINTIFY_TOKEN") or "")
     gem = common.clean_secret(common.env("GEMINI_API_KEY") or "")
     say("== Secrets check ==")
@@ -68,7 +74,21 @@ def preflight():
         warnings.append("GEMINI_API_KEY khali hai — ideas/trends ke liye static fallback chalega.")
     elif not gem.startswith("AIza"):
         warnings.append("GEMINI_API_KEY 'AIza' se shuru nahi hoti; shayad galat key hai.")
-    return (not problems), problems, warnings
+
+    for w in warnings:
+        say(f"NOTE: {w}")
+
+    if problems:
+        say("\nPROBLEM:\n- " + "\n- ".join(problems))
+        lines = ["## ❌ Secrets / Token problem"] + [f"- {p}" for p in problems]
+        if warnings:
+            lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
+        lines += ["", "**Fix:** Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
+                       "(READ+WRITE: shops, products, orders, catalog, print_providers, uploads) > copy > "
+                       "GitHub Secret `PRINTIFY_TOKEN` update karo."]
+        write_summary("\n".join(lines))
+        return False
+    return True
 
 
 def catalog_mode(args):
@@ -103,18 +123,8 @@ def save_logs(cwd=None):
 
 
 def main():
-    ok, problems, warnings = preflight()
-    if not ok:
-        say("\nPROBLEM:\n- " + "\n- ".join(problems))
-        lines = ["## ❌ Secrets / Token problem"] + [f"- {p}" for p in problems]
-        if warnings:
-            lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
-        lines += ["", "**Fix:** Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
-                       "(READ+WRITE: shops, products, orders, catalog, print_providers, uploads) > copy > "
-                       "GitHub Secret `PRINTIFY_TOKEN` update karo."]
-        write_summary("\n".join(lines))
+    if not preflight():
         return 1
-
     catalog_args = os.getenv("CATALOG_ARGS", "").strip()
     if catalog_args:
         return catalog_mode(catalog_args)
@@ -152,8 +162,6 @@ def main():
             print(f"notify fail: {e}")
 
     lines = ["## Run status"] + [f"- {'✅' if rc == 0 else '❌'} {label}" for label, rc in results]
-    if warnings:
-        lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
     lines.append("\nProducts: `products_log.csv`. Report: `reports/report_latest.md`. Heal: `reports/heal_latest.md`.")
     write_summary("\n".join(lines))
     return 1 if failed else 0
