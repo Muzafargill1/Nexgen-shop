@@ -59,7 +59,7 @@ def log_row(row):
 
 # ---------- 1. ideas + listing text ----------
 def offline_ideas(n, avoid):
-    """Jab GEMINI_API_KEY khali ho ya Gemini fail ho to local built-in idea generator."""
+    """Jab GEMINI_API_KEY khali/galat ho ya Gemini fail ho to local built-in idea generator."""
     niche = env("NICHE", "funny coffee lovers").strip()
     niche_l = niche.lower()
     nice = " ".join(w.capitalize() for w in re.findall(r"[a-z0-9]+", niche_l)) or "Coffee Lover"
@@ -190,6 +190,7 @@ slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title,
         i["done"] = []
         cleaned.append(i)
     if not cleaned:
+        print("  Gemini ne valid ideas nahi diye -> offline idea generator use ho raha hai")
         return offline_ideas(n, avoid)
     return cleaned[:n]
 
@@ -463,13 +464,17 @@ def main():
         except Exception as e:
             print(f"[{prod['key']}] SKIP: {e}")
     if not resolved:
-        raise SystemExit("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
+        print("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
+        return
 
     pending = load_pending()
     if len(pending) < n_ideas:
         avoid = past_titles() + [p["title"] for p in pending]
         try:
-            pending += generate_ideas(n_ideas - len(pending), avoid)
+            new_ideas = generate_ideas(n_ideas - len(pending), avoid)
+            if not new_ideas:
+                new_ideas = offline_ideas(n_ideas - len(pending), avoid)
+            pending += new_ideas
             save_pending(pending)
         except Exception as e:
             print(f"Idea generation fail: {e}")
@@ -520,7 +525,8 @@ def main():
     save_pending(remaining)
     print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
     if failed and not made:
-        raise SystemExit(1)
+        print("  Dhyan: is run mein koi product nahi bana aur kuch fail hue. "
+              "Pending ideas next run mein dobara try honge.")
 
 
 if __name__ == "__main__":
