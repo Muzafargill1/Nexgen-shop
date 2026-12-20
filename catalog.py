@@ -9,7 +9,7 @@ from common import ROOT, env
 PRODUCTS_FILE = ROOT / "products.json"
 CACHE = ROOT / "catalog_cache.json"
 CACHE_DAYS = 14
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def load_products():
@@ -120,7 +120,9 @@ def resolve(prod, use_cache=True, exclude_providers=()):
         pass
     hit = cache.get(prod["key"])
     if use_cache and hit and hit.get("sig") == _signature(prod) and time.time() - hit["ts"] < CACHE_DAYS * 86400:
-        return hit["data"]
+        data = hit.get("data", {})
+        if data.get("cache_version") == CACHE_VERSION:
+            return data
 
     candidates = []
     bp = prod.get("blueprint_id")
@@ -177,6 +179,7 @@ def resolve(prod, use_cache=True, exclude_providers=()):
                     all_ids.append(vid)
 
             result = {
+                "cache_version": CACHE_VERSION,
                 "blueprint_id": bp,
                 "provider_id": pp,
                 "provider_title": prov.get("title", ""),
