@@ -175,10 +175,10 @@ def shop_id():
 
 
 def format_shops(shops):
-    if not shops:
+    """Shops ki saaf list: 'ID | Shop Name | Channel' (har line mein ek shop)."""
+    if not isinstance(shops, list) or not shops:
         return "(koi shop nahi mili: Printify > My stores mein Etsy connect karo)"
-    return "\n".join(f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}" for s in shops)
-
+    return "\n".join(f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}" for s in shops if isinstance(s, dict))
 
 def extract_json(text):
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
