@@ -210,7 +210,7 @@ def upload_image(path):
             last = str(e)
             if any(x in last for x in ("401", "403", "404")):
                 raise
-        time.sleep(6 * (attempt + 1))
+        time.sleep(10 * (attempt + 1))
     raise RuntimeError(f"image upload fail: {last}")
 
 
@@ -237,14 +237,12 @@ def shop_id():
 def create_product(idea, prod, res, images, provisional_price, include_all=False):
     price = int(round(provisional_price * 100))
     ids = list(res["variant_ids"])
-    if include_all:
-        all_ids = list(res.get("all_variant_ids") or ids)
-        wanted = set(ids)
-        variants = [{"id": v, "price": price, "is_enabled": v in wanted} for v in all_ids]
-        area_ids = all_ids
-    else:
-        variants = [{"id": v, "price": price, "is_enabled": True} for v in ids]
-        area_ids = ids
+    all_ids = list(res.get("all_variant_ids") or ids)
+    wanted = set(ids)
+    # Printify ko hamesha saare blueprint variants bhejne padte hain, warna
+    # PUT/apply_prices par 8251 "all product variants must be present in print_areas" aata hai.
+    variants = [{"id": v, "price": price, "is_enabled": v in wanted} for v in all_ids]
+    area_ids = all_ids
     body = {
         "title": product_title(idea, prod),
         "description": idea["description"],
@@ -376,8 +374,9 @@ def make_product(idea, art, prod, res, niche, f):
     viable = [d for d in decisions.values() if d["viable"]]
     if cost_known and decisions and not viable and len(shown) > 1:
         front_name = next(k for k in images if find_position([k], "front"))
+        area_ids = list(res.get("all_variant_ids") or res["variant_ids"])
         updated = common.printify("PUT", f"/shops/{shop_id()}/products/{pid}.json",
-                                  json={"print_areas": print_areas(res["variant_ids"], {front_name: images[front_name]})})
+                                  json={"print_areas": print_areas(area_ids, {front_name: images[front_name]})})
         product = updated if updated.get("variants") else common.printify("GET", f"/shops/{shop_id()}/products/{pid}.json")
         product.setdefault("id", pid)
         decisions, cost_known = analyze_variants(product["variants"], res, market, f)
