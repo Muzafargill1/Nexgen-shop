@@ -1,11 +1,14 @@
 """Main automation: idea -> design -> Printify -> price -> (optional publish).
-Self-healing: all-variants payload (no 8251), 6 upload retries, art fallback chain, duplicate skip."""
+Self-healing: all-variants payload (no 8251), upload down transient skip, art fallback chain, duplicate skip."""
 import base64
 import csv
 import json
 import re
 import time
 from datetime import date
+from io import BytesIO
+
+from PIL import Image
 
 import common
 import designs
@@ -167,22 +170,39 @@ def static_ideas(n, niche):
     return out[:n]
 
 
+def _upload_payload(payload):
+    res = common.printify("POST", "/uploads/images.json", json=payload)
+    if isinstance(res, dict) and res.get("id"):
+        return res["id"]
+    raise RuntimeError(f"jawab mein id nahi mila: {str(res)[:120]}")
+
+
 def upload_image(path):
+    """Upload with retries + smaller re-encode fallback on 'upload down'."""
     data = base64.b64encode(path.read_bytes()).decode()
     payload = {"file_name": path.name, "contents": data}
     last = "unknown"
-    waits = [10, 20, 30, 45, 60, 90]
-    for attempt in range(6):
+    waits = [5, 15, 30, 45]
+    for attempt in range(4):
         try:
-            res = common.printify("POST", "/uploads/images.json", json=payload)
-            if isinstance(res, dict) and res.get("id"):
-                return res["id"]
-            last = f"jawab mein id nahi mila: {str(res)[:120]}"
+            return _upload_payload(payload)
         except Exception as e:
             last = str(e)
             low = last.lower()
             if "401" in low or "403" in low or "404" in low:
                 raise
+            if "upload down" in low or attempt == 3:
+                # chhota re-encode try karo
+                try:
+                    img = Image.open(path).convert("RGBA")
+                    img = img.resize((max(256, int(img.width * 0.55)), max(256, int(img.height * 0.55))), Image.LANCZOS)
+                    buf = BytesIO()
+                    img.save(buf, format="PNG", optimize=True)
+                    small_payload = {"file_name": path.stem + "_small.png",
+                                     "contents": base64.b64encode(buf.getvalue()).decode()}
+                    return _upload_payload(small_payload)
+                except Exception as e2:
+                    last = f"{last} | small retry: {str(e2)[:120]}"
         try:
             time.sleep(waits[attempt])
         except Exception:
@@ -363,7 +383,7 @@ def make_product(idea, art, prod, res, niche, f):
            "pin_title": idea.get("pin_title", ""), "pin_description": idea.get("pin_description", "")}
 
     if not cost_known:
-        row.update(status="draft_cost_unknown", note=note + "; Printify ne cost nahi di, price check nahi hua")
+        row.update(status="draft_cost_unknown", note=note + "; Printify ne cost nahi di")
         return row
     if not viable:
         reasons = sorted({d["reason"] for d in decisions.values() if d["reason"]})
@@ -466,15 +486,9 @@ def main():
                 extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
                 print(f"  [{key}] {row['status']}{extra} | {row['note']}")
             except Exception as e:
-                print(f"  [{key}] FAIL: {e}")
-                failed += 1
-        if [k for k in resolved if k not in idea["done"]]:
-            remaining.append(idea)
-    save_pending(remaining)
-    print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
-    if failed and not made:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()
+                msg = str(e)
+                if "upload down" in msg.lower():
+                    print(f"  [{key}] TRANSIENT upload down (agli run mein retry): {msg[:150]}")
+                    remaining.append(idea)
+                else:
+          
