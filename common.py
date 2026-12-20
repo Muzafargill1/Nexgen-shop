@@ -8,19 +8,18 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()  # local .env (secrets)
-load_dotenv(Path(__file__).parent / "settings.env")  # non-secret settings
+load_dotenv()
+load_dotenv(Path(__file__).parent / "settings.env")
 
 ROOT = Path(__file__).parent
 PRINTIFY_BASE = "https://api.printify.com/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
-# ---------- settings ----------
 def env(name, default=None, required=False):
     value = os.getenv(name) or default
     if isinstance(value, str):
-        value = value.strip()  # secret mein galti se space/nayi line aa jaye to bhi chale
+        value = value.strip()
     if required and not value:
         raise SystemExit(f"'{name}' set karo (GitHub Secrets ya settings.env mein).")
     return value
@@ -44,10 +43,9 @@ def env_bool(name, default=False):
     return str(env(name, str(default))).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
-# ---------- Printify ----------
 def printify(method, path, **kwargs):
     token = env("PRINTIFY_TOKEN", required=True)
-    token = re.sub(r"^bearer\s+", "", token, flags=re.I).strip("\"' \n")  # galti se 'Bearer ' ya quotes paste hue hon to bhi chale
+    token = re.sub(r"^bearer\s+", "", token, flags=re.I).strip("\"' \n")
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -56,7 +54,10 @@ def printify(method, path, **kwargs):
     last = ""
     for attempt in range(4):
         r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
-        if r.status_code == 429 or r.status_code >= 500:  # rate limit / server hiccup
+        low = r.text.lower() if r.text else ""
+        transient_400 = r.status_code == 400 and any(
+            w in low for w in ("upload down", "try again", "temporarily", "service unavailable"))
+        if r.status_code == 429 or r.status_code >= 500 or transient_400:
             last = f"{r.status_code}: {r.text[:300]}"
             time.sleep(5 * (attempt + 1))
             continue
@@ -78,12 +79,11 @@ _SHOP_CACHE = {}
 
 
 def shop_id():
-    """Printify shop ID. Secret sahi ho to wahi; galat/khali ho aur sirf ek shop ho to wahi khud; warna sahi list ke saath ruko."""
     configured = env("PRINTIFY_SHOP_ID") or ""
     if configured in _SHOP_CACHE:
         return _SHOP_CACHE[configured]
     shops = printify("GET", "/shops.json")
-    if not isinstance(shops, list):  # shops.json ka jawab samajh nahi aaya: configured ID par bharosa
+    if not isinstance(shops, list):
         if configured:
             return configured
         raise SystemExit("Printify se shops ki list nahi mili. PRINTIFY_TOKEN check karo.")
@@ -105,13 +105,11 @@ def shop_id():
 
 
 def format_shops(shops):
-    """Shops ki saaf list: 'ID | Shop Name | Channel' (har line mein ek shop)."""
     if not shops:
         return "(koi shop nahi mili: Printify > My stores mein Etsy connect karo)"
     return "\n".join(f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}" for s in shops)
 
 
-# ---------- Gemini ----------
 def extract_json(text):
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     try:
@@ -127,11 +125,10 @@ class GeminiUnavailable(RuntimeError):
     pass
 
 
-_GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaad na ho
+_GEMINI = {"dead": ""}
 
 
 def _gemini(prompt, as_json, search=False):
-    # 3.5 Flash-Lite mein temperature/top_p/top_k support nahi, isliye bheje hi nahi jaate.
     if _GEMINI["dead"]:
         raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -142,7 +139,7 @@ def _gemini(prompt, as_json, search=False):
     for attempt in range(6):
         if time.time() - started > max_wait:
             break
-        model = primary if attempt < 3 else fallback  # pehle 3 try main model, phir fallback
+        model = primary if attempt < 3 else fallback
         body = {"contents": [{"parts": [{"text": prompt}]}]}
         if search:
             body["tools"] = [{"google_search": {}}]
@@ -154,19 +151,19 @@ def _gemini(prompt, as_json, search=False):
             last_error = f"network error: {e}"
             time.sleep(10 * (attempt + 1))
             continue
-        if r.status_code == 400 and search:  # model search tool support nahi karta: bina search ke try
+        if r.status_code == 400 and search:
             search = False
             last_error = "search tool unsupported"
             continue
         if r.status_code == 429:
             flat = r.text.lower().replace(" ", "").replace("_", "")
             last_error = f"{model} 429: {r.text[:150]}"
-            if "perday" in flat:  # daily quota: intezaar bekaar hai
+            if "perday" in flat:
                 _GEMINI["dead"] = "daily quota khatam"
                 raise GeminiUnavailable(f"Gemini daily quota khatam ({model}). Kal dobara chalega. {r.text[:150]}")
-            time.sleep(20 * (attempt % 3 + 1))  # per-minute limit: thoda ruko
+            time.sleep(20 * (attempt % 3 + 1))
             continue
-        if r.status_code in (500, 502, 503, 504):  # high demand
+        if r.status_code in (500, 502, 503, 504):
             last_error = f"{model} {r.status_code}: {r.text[:150]}"
             time.sleep(8 * (attempt + 1))
             continue
@@ -200,7 +197,6 @@ def gemini_text(prompt, search=False):
     return _gemini(prompt, False, search)
 
 
-# ---------- Etsy (read only, optional) ----------
 def etsy_get(path, params=None):
     key = env("ETSY_API_KEY")
     if not key:
