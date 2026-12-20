@@ -3,7 +3,6 @@
    stage 2: price thoda kam (profit floor se neeche kabhi nahi)
    stage 3: listing band (unpublish)
 Jis product par ek bhi order aa gaya, use ye script chhoota nahi.
-Photo: Printify API se Etsy ki photo order badalna bharosemand nahi, isliye report mein 'photo badlo' ki salaah aati hai.
 """
 import csv
 import json
@@ -50,20 +49,52 @@ def shop():
 
 
 def sync_to_etsy(pid, **flags):
-    """Sirf wahi cheez Etsy par update karo jo badli (title/tags ya variants), photos/description nahi."""
     base = {k: False for k in ("title", "description", "images", "variants", "tags", "keyfeatures", "shipping_template")}
     base.update(flags)
     common.printify("POST", f"/shops/{shop()}/products/{pid}/publish.json", json=base)
 
 
 # ---------- actions ----------
+def offline_retitle_data(p, label):
+    """GEMINI_API_KEY khali/quota khatam ho to local naya title/tags."""
+    old_title = str(p.get("title", "")).strip()
+    old_tags = [str(t).strip() for t in (p.get("tags") or []) if str(t).strip()]
+    stamp = str(today().isoformat())
+    boosters = ["Gift Idea", "Funny Present", "Lover Edition", "Graphic Apparel", "Cozy Gift", "Trendy Tee"]
+    pick = boosters[date.today().toordinal() % len(boosters)]
+    base = old_title.split("|")[0].strip()
+    # thoda modify karo taaki naya title lage
+    words = base.split()
+    if len(words) > 3:
+        base = " ".join(words[:5])
+    title = f"{base} {pick} {stamp[-2:]}"
+    if label and label.lower() not in title.lower():
+        title = f"{title[:140 - len(label) - 3].rstrip()} | {label}"
+    title = title[:140]
+    base_tags = ["gift idea", "funny gift", "lover gift", "present idea", "graphic tee", "unisex gift",
+                 "birthday gift", "novelty gift", "trendy apparel", "casual wear", "daily wear", "cozy gift", "fan gift"]
+    tags, seen = [], set()
+    for t in old_tags + base_tags:
+        t = str(t).strip()[:20]
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            tags.append(t)
+    return {"title": title, "tags": tags[:13]}
+
+
 def retitle(p, label):
     old_tags = p.get("tags") or []
     prompt = (f"Etsy listing is not selling. Old title: {p.get('title')}\nOld tags: {old_tags}\n"
               "Write a DIFFERENT SEO title (max 110 chars, natural keywords, no brand names, no keyword stuffing) and "
               "13 DIFFERENT tags (max 20 chars each, long-tail phrases buyers search for). "
               'Return JSON: {"title": "...", "tags": ["..."]}')
-    data = common.gemini_json(prompt)
+    try:
+        data = common.gemini_json(prompt)
+    except common.GeminiUnavailable:
+        if not (env("GEMINI_API_KEY") or ""):
+            data = offline_retitle_data(p, label)
+        else:
+            raise
     title = str(data["title"]).strip()[:140]
     tags, seen = [], set()
     for t in data["tags"]:
@@ -72,7 +103,9 @@ def retitle(p, label):
             seen.add(t.lower())
             tags.append(t)
     if len(title) < 15 or len(tags) < 8:
-        raise ValueError("Gemini ka title/tags kamzor tha")
+        data = offline_retitle_data(p, label)
+        title = str(data["title"]).strip()[:140]
+        tags = data["tags"]
     if label and label.lower() not in title.lower():
         title = f"{title[:140 - len(label) - 3].rstrip()} | {label}"
     common.printify("PUT", f"/shops/{shop()}/products/{p['id']}.json", json={"title": title, "tags": tags[:13]})
@@ -126,7 +159,7 @@ def process(products, orders, log_map, defs):
     for p in products:
         pid = str(p.get("id"))
         if not (p.get("external") or {}).get("id"):
-            continue  # Etsy par live hi nahi
+            continue
         s = state.setdefault(pid, {"stage": 0, "stage_date": today().isoformat(), "status": "watching"})
         if ord_stats.get(pid, {}).get("qty", 0) > 0:
             s["status"] = "sold"
@@ -145,7 +178,7 @@ def process(products, orders, log_map, defs):
             else:
                 detail, action = retire(p), "retire"
                 s["status"] = "retired"
-        except Exception as e:  # fail ho to stage nahi badhta, agli baar dobara try
+        except Exception as e:
             print(f"  flop action fail ({pid}): {e}")
             continue
         s["stage"] += 1
@@ -161,7 +194,7 @@ def main():
     if not env_bool("FLOPS_ENABLED", True):
         print("Flop fixer band hai (FLOPS_ENABLED=false)")
         return []
-    try:  # orders na mile to kuch mat chhedo (galti se bikne wala product band na ho)
+    try:
         products, orders = analyze.fetch_products(), analyze.fetch_orders()
     except Exception as e:
         print(f"Flop fixer ruka: Printify data nahi mila ({e}). Kuch change nahi kiya.")
