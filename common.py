@@ -1,5 +1,4 @@
 """Shared helpers: settings, Printify API, Gemini API (retry + fallback), Etsy read-only API."""
-import base64
 import json
 import os
 import re
@@ -9,19 +8,19 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()
-load_dotenv(Path(__file__).parent / "settings.env")
+load_dotenv()  # local .env (secrets)
+load_dotenv(Path(__file__).parent / "settings.env")  # non-secret settings
 
 ROOT = Path(__file__).parent
 PRINTIFY_BASE = "https://api.printify.com/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-BAD_SHOP_IDS = {"***", "***", "null", "none", "your_shop_id", "shop_id"}
 
 
+# ---------- settings ----------
 def env(name, default=None, required=False):
     value = os.getenv(name) or default
     if isinstance(value, str):
-        value = value.strip()
+        value = value.strip()  # secret mein galti se space/nayi line aa jaye to bhi chale
     if required and not value:
         raise SystemExit(f"'{name}' set karo (GitHub Secrets ya settings.env mein).")
     return value
@@ -45,59 +44,10 @@ def env_bool(name, default=False):
     return str(env(name, str(default))).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
-def clean_secret(value):
-    if not isinstance(value, str):
-        return ""
-    v = value.strip().strip("\"'`")
-    v = re.sub(r"^bearer\s+", "", v, flags=re.I)
-    v = re.sub(r"\s+", "", v)
-    return v.strip("\"'`")
-
-
-def decode_jwt(token):
-    try:
-        parts = token.split(".")
-        if len(parts) != 3:
-            return None
-        payload = parts[1] + "=" * (-len(parts[1]) % 4)
-        return json.loads(base64.urlsafe_b64decode(payload.encode()).decode("utf-8", "ignore"))
-    except Exception:
-        return None
-
-
-def token_diagnosis(token):
-    info = {"length": len(token or ""), "starts_eyJ": (token or "").startswith("eyJ"),
-            "parts": len((token or "").split(".")), "scopes": [], "expired": False}
-    payload = decode_jwt(token or "")
-    if payload:
-        scopes = payload.get("scopes") or payload.get("scope") or []
-        if isinstance(scopes, str):
-            scopes = scopes.split()
-        info["scopes"] = list(scopes)
-        exp = payload.get("exp")
-        if exp:
-            try:
-                info["expired"] = time.time() > float(exp)
-            except Exception:
-                pass
-    return info
-
-
-def missing_write_scopes(token):
-    info = token_diagnosis(token)
-    scopes = [str(s).lower() for s in info["scopes"]]
-    if not scopes:
-        return []
-    missing = []
-    if not any(("product" in s and "write" in s) or s == "products.write" for s in scopes):
-        missing.append("products.write")
-    if not any(("upload" in s and "write" in s) or ("image" in s and "write" in s) or s == "uploads.write" for s in scopes):
-        missing.append("uploads.write")
-    return missing
-
-
+# ---------- Printify ----------
 def printify(method, path, **kwargs):
-    token = clean_secret(env("PRINTIFY_TOKEN", required=True))
+    token = env("PRINTIFY_TOKEN", required=True)
+    token = re.sub(r"^bearer\s+", "", token, flags=re.I).strip("\"' \n")
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -106,38 +56,24 @@ def printify(method, path, **kwargs):
     last = ""
     for attempt in range(4):
         r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
-        low = r.text.lower() if r.text else ""
-        transient_400 = r.status_code == 400 and any(
-            w in low for w in ("upload down", "try again", "temporarily", "service unavailable"))
-        if r.status_code == 429 or r.status_code >= 500 or transient_400:
-            last = f"{r.status_code}: {r.text[:300]}"
+        text = r.text if isinstance(r.text, str) else ""
+        low = text.lower()
+        retryable_400 = r.status_code == 400 and any(
+            w in low for w in ("upload down", "try again", "temporarily", "timeout", "busy")
+        )
+        if r.status_code == 429 or r.status_code >= 500 or retryable_400:
+            last = f"{r.status_code}: {text[:300]}"
             time.sleep(5 * (attempt + 1))
             continue
         if r.status_code == 404 and path.startswith("/shops/"):
             raise RuntimeError("Printify 404: PRINTIFY_SHOP_ID galat hai ya is token ki shop nahi hai. "
                                "Actions > autopilot > Run workflow > catalog_args = shops chala kar sahi ID dekho.")
-        if r.status_code == 401:
-            diag = token_diagnosis(token)
-            mw = missing_write_scopes(token)
-            extra = ""
-            if diag["expired"]:
-                extra = " Token EXPIRE ho gaya hai."
-            elif mw:
-                extra = f" Token read-only lagta hai (missing write scopes: {', '.join(mw)})."
-            sc = ", ".join(diag["scopes"]) or "scopes JWT mein nahi mile"
-            raise RuntimeError(
-                f"Printify 401 Unauthorized: token galat/expire/write-scope missing.{extra} "
-                f"(len={diag['length']}, starts_eyJ={diag['starts_eyJ']}, parts={diag['parts']}, scopes={sc}). "
-                "Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes (READ+WRITE: "
-                "shops, products, orders, catalog, print_providers, uploads) select karo, phir GitHub Secret "
-                f"PRINTIFY_TOKEN update karo. Jawab: {r.text[:120]}"
-            )
-        if r.status_code == 403:
-            raise RuntimeError(f"Printify 403 Forbidden: token mein is action ka scope nahi hai. Naya token ALL scopes ke saath banao. Jawab: {r.text[:200]}")
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"Printify {r.status_code}: PRINTIFY_TOKEN galat/expire hai. Naya token banao: {text[:200]}")
         if r.status_code >= 400:
-            raise RuntimeError(f"Printify error {r.status_code}: {r.text[:600]}")
+            raise RuntimeError(f"Printify error {r.status_code}: {text[:600]}")
         try:
-            return r.json() if r.text else {}
+            return r.json() if text else {}
         except ValueError:
             return {}
     raise RuntimeError(f"Printify abhi available nahi: {last}")
@@ -147,17 +83,16 @@ _SHOP_CACHE = {}
 
 
 def shop_id():
+    """Printify shop ID. Secret sahi ho to wahi; galat/khali ho aur sirf ek shop ho to wahi khud; warna sahi list ke saath ruko."""
     configured = env("PRINTIFY_SHOP_ID") or ""
-    if configured.strip().lower() in BAD_SHOP_IDS:
-        configured = ""
     if configured in _SHOP_CACHE:
         return _SHOP_CACHE[configured]
     shops = printify("GET", "/shops.json")
-    if not isinstance(shops, list):
+    if not isinstance(shops, list):  # shops.json ka jawab samajh nahi aaya: configured ID par bharosa
         if configured:
             return configured
         raise SystemExit("Printify se shops ki list nahi mili. PRINTIFY_TOKEN check karo.")
-    ids = [str(s.get("id")) for s in shops]
+    ids = [str(s.get("id")) for s in shops if isinstance(s, dict)]
     if configured and configured in ids:
         chosen = configured
     elif len(ids) == 1:
@@ -178,8 +113,13 @@ def format_shops(shops):
     """Shops ki saaf list: 'ID | Shop Name | Channel' (har line mein ek shop)."""
     if not isinstance(shops, list) or not shops:
         return "(koi shop nahi mili: Printify > My stores mein Etsy connect karo)"
-    return "\n".join(f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}" for s in shops if isinstance(s, dict))
+    return "\n".join(
+        f"{s.get('id')} | {s.get('title', '-')} | {s.get('sales_channel', '-')}"
+        for s in shops if isinstance(s, dict)
+    )
 
+
+# ---------- Gemini ----------
 def extract_json(text):
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     try:
@@ -195,7 +135,7 @@ class GeminiUnavailable(RuntimeError):
     pass
 
 
-_GEMINI = {"dead": ""}
+_GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaad na ho
 
 
 def _gemini(prompt, as_json, search=False):
@@ -203,8 +143,7 @@ def _gemini(prompt, as_json, search=False):
         raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
     fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
-    key = clean_secret(env("GEMINI_API_KEY", required=True))
-    headers = {"x-goog-api-key": key}
+    headers = {"x-goog-api-key": env("GEMINI_API_KEY", required=True)}
     max_wait = env_int("GEMINI_MAX_WAIT_SEC", 150)
     started, last_error = time.time(), "unknown error"
     for attempt in range(6):
@@ -268,8 +207,9 @@ def gemini_text(prompt, search=False):
     return _gemini(prompt, False, search)
 
 
+# ---------- Etsy (read only, optional) ----------
 def etsy_get(path, params=None):
-    key = clean_secret(env("ETSY_API_KEY") or "")
+    key = env("ETSY_API_KEY")
     if not key:
         raise RuntimeError("ETSY_API_KEY set nahi hai")
     r = requests.get("https://openapi.etsy.com/v3/application" + path, headers={"x-api-key": key},
