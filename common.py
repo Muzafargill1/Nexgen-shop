@@ -1,4 +1,4 @@
-"""Shared helpers: settings, Printify API, Gemini API (retry + fallback), Etsy read-only API."""
+"""Shared helpers: settings, Printify API, Gemini+OpenRouter AI (auto fallback), Etsy API."""
 import json
 import os
 import re
@@ -8,19 +8,21 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()  # local .env (secrets)
-load_dotenv(Path(__file__).parent / "settings.env")  # non-secret settings
+load_dotenv()
+load_dotenv(Path(__file__).parent / "settings.env")
 
 ROOT = Path(__file__).parent
 PRINTIFY_BASE = "https://api.printify.com/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+OPENROUTER_BASE = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 
 # ---------- settings ----------
 def env(name, default=None, required=False):
     value = os.getenv(name) or default
     if isinstance(value, str):
-        value = value.strip()  # secret mein galti se space/nayi line aa jaye to bhi chale
+        value = value.strip()
     if required and not value:
         raise SystemExit(f"'{name}' set karo (GitHub Secrets ya settings.env mein).")
     return value
@@ -44,18 +46,14 @@ def env_bool(name, default=False):
     return str(env(name, str(default))).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
-# ---------- Printify token helpers ----------
-_TOKEN_CACHE = {"access": "", "exp": 0.0}
-
-
+# ---------- token helpers ----------
 def _clean_token(tok):
     tok = str(tok or "").strip()
     tok = re.sub(r"^bearer\s+", "", tok, flags=re.I).strip("\"' \n\r\t")
-    return re.sub(r"\s+", "", tok)  # beech ki spaces/newlines bhi hata do
+    return re.sub(r"\s+", "", tok)
 
 
 def _printify_tokens():
-    """PRINTIFY_TOKEN (comma/newline separated) + PRINTIFY_TOKEN_2..9."""
     out = []
     raw = env("PRINTIFY_TOKEN") or ""
     for part in re.split(r"[,\n]+", raw):
@@ -67,6 +65,9 @@ def _printify_tokens():
         if t and t not in out:
             out.append(t)
     return out
+
+
+_TOKEN_CACHE = {"access": "", "exp": 0.0}
 
 
 def _oauth_access_token(force=False):
@@ -88,10 +89,9 @@ def _oauth_access_token(force=False):
         raise RuntimeError(f"Printify token refresh fail {r.status_code}: {r.text[:200]}")
     data = r.json()
     tok = _clean_token(data.get("access_token") or "")
-    expires_in = int(data.get("expires_in") or 3600)
     if tok:
         _TOKEN_CACHE["access"] = tok
-        _TOKEN_CACHE["exp"] = now + expires_in
+        _TOKEN_CACHE["exp"] = now + int(data.get("expires_in") or 3600)
     return tok
 
 
@@ -120,7 +120,6 @@ def printify(method, path, **kwargs):
         text = r.text if isinstance(r.text, str) else ""
         low = text.lower()
 
-        # 401: OAuth refresh ya agla token try karo
         if r.status_code == 401:
             last = f"401: {text[:300]}"
             if token_idx + 1 < len(tokens):
@@ -164,12 +163,11 @@ _SHOP_CACHE = {}
 
 
 def shop_id():
-    """Printify shop ID. Secret sahi ho to wahi; galat/khali ho aur sirf ek shop ho to wahi khud; warna sahi list ke saath ruko."""
     configured = env("PRINTIFY_SHOP_ID") or ""
     if configured in _SHOP_CACHE:
         return _SHOP_CACHE[configured]
     shops = printify("GET", "/shops.json")
-    if not isinstance(shops, list):  # shops.json ka jawab samajh nahi aaya: configured ID par bharosa
+    if not isinstance(shops, list):
         if configured:
             return configured
         raise SystemExit("Printify se shops ki list nahi mili. PRINTIFY_TOKEN check karo.")
@@ -191,7 +189,6 @@ def shop_id():
 
 
 def format_shops(shops):
-    """Shops ki saaf list: 'ID | Shop Name | Channel' (har line mein ek shop)."""
     if not isinstance(shops, list) or not shops:
         return "(koi shop nahi mili: Printify > My stores mein Etsy connect karo)"
     return "\n".join(
@@ -200,9 +197,9 @@ def format_shops(shops):
     )
 
 
-# ---------- Gemini ----------
+# ---------- AI: Gemini + OpenRouter automatic fallback ----------
 def extract_json(text):
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    text = re.sub(r"^```(?:json)?|```$", "", str(text).strip(), flags=re.M).strip()
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -216,72 +213,223 @@ class GeminiUnavailable(RuntimeError):
     pass
 
 
-_GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaad na ho
+_GEMINI = {"dead": ""}
+_OPENROUTER = {"dead": ""}
+
+# Gemini text/analysis model IDs (aapke diye hue):
+# primary: gemini-2.5-flash
+# fallback 1: gemini-3.5-flash-lite
+# fallback 2: gemini-3.8-flash
+_DEFAULT_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.5-flash-lite,gemini-3.8-flash"
 
 
-def _gemini(prompt, as_json, search=False):
+def _gemini_google(prompt, as_json, search=False):
     if _GEMINI["dead"]:
         raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
     api_key = _clean_token(env("GEMINI_API_KEY") or "")
     if not api_key:
         _GEMINI["dead"] = "GEMINI_API_KEY khali hai"
-        raise GeminiUnavailable("GEMINI_API_KEY khali hai (offline fallback use hoga)")
-    primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+        raise GeminiUnavailable("GEMINI_API_KEY khali hai")
+
+    raw = env("GEMINI_MODELS") or env("GEMINI_MODEL") or _DEFAULT_GEMINI_MODELS
+    models = [m.strip() for m in str(raw).split(",") if m.strip()]
+    if env("GEMINI_FALLBACK_MODEL"):
+        fb = env("GEMINI_FALLBACK_MODEL").strip()
+        if fb and fb not in models:
+            models.append(fb)
+    if not models:
+        models = _DEFAULT_GEMINI_MODELS.split(",")
+
     headers = {"x-goog-api-key": api_key}
-    max_wait = env_int("GEMINI_MAX_WAIT_SEC", 150)
+    max_wait = env_int("GEMINI_MAX_WAIT_SEC", 120)
     started, last_error = time.time(), "unknown error"
-    for attempt in range(6):
-        if time.time() - started > max_wait:
-            break
-        model = primary if attempt < 3 else fallback
-        body = {"contents": [{"parts": [{"text": prompt}]}]}
-        if search:
-            body["tools"] = [{"google_search": {}}]
-        elif as_json:
-            body["generationConfig"] = {"responseMimeType": "application/json"}
-        try:
-            r = requests.post(f"{GEMINI_BASE}/{model}:generateContent", headers=headers, json=body, timeout=120)
-        except requests.RequestException as e:
-            last_error = f"network error: {e}"
-            time.sleep(10 * (attempt + 1))
-            continue
-        if r.status_code == 400 and search:
-            search = False
-            last_error = "search tool unsupported"
-            continue
-        if r.status_code == 429:
-            flat = r.text.lower().replace(" ", "").replace("_", "")
-            last_error = f"{model} 429: {r.text[:150]}"
-            if "perday" in flat:
-                _GEMINI["dead"] = "daily quota khatam"
-                raise GeminiUnavailable(f"Gemini daily quota khatam ({model}). Kal dobara chalega. {r.text[:150]}")
-            time.sleep(20 * (attempt % 3 + 1))
-            continue
-        if r.status_code in (500, 502, 503, 504):
-            last_error = f"{model} {r.status_code}: {r.text[:150]}"
-            time.sleep(8 * (attempt + 1))
-            continue
-        if r.status_code >= 400:
-            raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:500]}")
-        data = r.json()
-        try:
-            parts = data["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-        except (KeyError, IndexError, TypeError):
-            last_error = f"{model}: khali/blocked response: {str(data)[:200]}"
-            time.sleep(5)
-            continue
-        if as_json:
+
+    for model in models:
+        for attempt in range(2):
+            if time.time() - started > max_wait:
+                break
+            body = {"contents": [{"parts": [{"text": prompt}]}]}
+            if search:
+                body["tools"] = [{"google_search": {}}]
+            elif as_json:
+                body["generationConfig"] = {"responseMimeType": "application/json"}
             try:
-                return extract_json(text)
-            except json.JSONDecodeError:
-                last_error = f"{model}: JSON galat aaya"
+                r = requests.post(f"{GEMINI_BASE}/{model}:generateContent", headers=headers, json=body, timeout=120)
+            except requests.RequestException as e:
+                last_error = f"network error: {e}"
+                time.sleep(8 * (attempt + 1))
                 continue
-        return text.strip()
-    if "429" in last_error:
-        _GEMINI["dead"] = "quota/rate limit"
+
+            if r.status_code == 400 and search:
+                search = False
+                last_error = "search tool unsupported"
+                continue
+            if r.status_code in (400, 401, 403):
+                _GEMINI["dead"] = f"auth/key error {r.status_code}"
+                raise GeminiUnavailable(f"Gemini {r.status_code}: {r.text[:200]}")
+            if r.status_code == 404:
+                last_error = f"{model} 404 model not found"
+                break
+            if r.status_code == 429:
+                flat = r.text.lower().replace(" ", "").replace("_", "")
+                last_error = f"{model} 429: {r.text[:150]}"
+                if "perday" in flat:
+                    _GEMINI["dead"] = "daily quota khatam"
+                    raise GeminiUnavailable(f"Gemini daily quota khatam ({model})")
+                time.sleep(15)
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                last_error = f"{model} {r.status_code}: {r.text[:150]}"
+                time.sleep(6 * (attempt + 1))
+                continue
+            if r.status_code >= 400:
+                last_error = f"{model} {r.status_code}: {r.text[:200]}"
+                continue
+
+            data = r.json()
+            try:
+                parts = data["candidates"][0]["content"]["parts"]
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            except (KeyError, IndexError, TypeError):
+                last_error = f"{model}: khali/blocked response"
+                continue
+            if as_json:
+                try:
+                    return extract_json(text)
+                except json.JSONDecodeError:
+                    last_error = f"{model}: JSON galat aaya"
+                    continue
+            return text.strip()
+
+    _GEMINI["dead"] = "available nahi"
     raise GeminiUnavailable(f"Gemini abhi available nahi: {last_error}")
+
+
+def _openrouter_free_models(api_key):
+    try:
+        r = requests.get(OPENROUTER_MODELS_URL, headers={"Authorization": f"Bearer {api_key}"}, timeout=30)
+        if r.status_code >= 400:
+            return []
+        data = r.json().get("data", [])
+        free = [m.get("id") for m in data if isinstance(m, dict) and str(m.get("id", "")).endswith(":free")]
+        return free[:8]
+    except Exception:
+        return []
+
+
+def _openrouter(prompt, as_json, search=False):
+    if _OPENROUTER["dead"]:
+        raise GeminiUnavailable(f"OpenRouter is run mein band: {_OPENROUTER['dead']}")
+    api_key = _clean_token(env("OPENROUTER_API_KEY") or "")
+    if not api_key:
+        raise GeminiUnavailable("OPENROUTER_API_KEY set nahi hai")
+
+    raw_models = env("OPENROUTER_MODELS") or env("OPENROUTER_MODEL") or (
+        "google/gemini-2.5-flash,"
+        "google/gemini-2.5-flash-lite,"
+        "google/gemini-2.0-flash-001,"
+        "meta-llama/llama-3.3-70b-instruct:free,"
+        "deepseek/deepseek-chat-v3-0324:free,"
+        "qwen/qwen-2.5-72b-instruct:free"
+    )
+    models = [m.strip() for m in str(raw_models).split(",") if m.strip()]
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": env("OPENROUTER_REFERER", "https://github.com"),
+        "X-Title": "pod-autopilot",
+    }
+    user_prompt = prompt
+    if search:
+        user_prompt += "\n\n(Note: Base your answer on latest Etsy/Pinterest trends and current season/occasions.)"
+
+    last = "unknown"
+    tried = set()
+
+    def try_models(model_list):
+        nonlocal last
+        for model in model_list:
+            if not model or model in tried:
+                continue
+            tried.add(model)
+            for attempt in range(2):
+                body = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": "You are a precise Etsy print-on-demand strategist. Return only valid JSON when asked for JSON."},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.7,
+                }
+                try:
+                    r = requests.post(OPENROUTER_BASE, headers=headers, json=body, timeout=120)
+                except requests.RequestException as e:
+                    last = f"{model} network: {e}"
+                    time.sleep(6 * (attempt + 1))
+                    continue
+
+                if r.status_code == 429:
+                    last = f"{model} 429: {r.text[:120]}"
+                    break
+                if r.status_code >= 500:
+                    last = f"{model} {r.status_code}: {r.text[:120]}"
+                    time.sleep(4 * (attempt + 1))
+                    continue
+                if r.status_code in (401, 403):
+                    _OPENROUTER["dead"] = "auth fail"
+                    raise GeminiUnavailable(f"OpenRouter {r.status_code}: {r.text[:200]}")
+                if r.status_code >= 400:
+                    last = f"{model} {r.status_code}: {r.text[:150]}"
+                    break
+
+                try:
+                    data = r.json()
+                    text = data["choices"][0]["message"]["content"]
+                    if isinstance(text, list):
+                        text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+                except Exception as e:
+                    last = f"{model} bad response: {e}"
+                    continue
+
+                if as_json:
+                    try:
+                        return extract_json(text)
+                    except Exception as e:
+                        last = f"{model} JSON parse fail: {e}"
+                        continue
+                return str(text).strip()
+        return None
+
+    result = try_models(models)
+    if result is not None:
+        return result
+
+    live_free = _openrouter_free_models(api_key)
+    if live_free:
+        print(f"[openrouter] configured models fail -> live free models try: {live_free[:3]}")
+        result = try_models(live_free)
+        if result is not None:
+            return result
+
+    if "429" in last:
+        _OPENROUTER["dead"] = "rate limit/quota"
+    raise GeminiUnavailable(f"OpenRouter available nahi: {last}")
+
+
+def _gemini(prompt, as_json, search=False):
+    errors = []
+    try:
+        return _gemini_google(prompt, as_json, search)
+    except Exception as e:
+        errors.append(f"gemini: {str(e)[:140]}")
+        if env("OPENROUTER_API_KEY"):
+            print(f"[ai] Gemini fail ({str(e)[:80]}) -> OpenRouter try")
+    try:
+        return _openrouter(prompt, as_json, search)
+    except Exception as e:
+        errors.append(f"openrouter: {str(e)[:140]}")
+    raise GeminiUnavailable(" | ".join(errors))
 
 
 def gemini_json(prompt, search=False):
