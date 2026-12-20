@@ -210,7 +210,7 @@ def upload_image(path):
             last = str(e)
             if any(x in last for x in ("401", "403", "404")):
                 raise
-        time.sleep(6 * (attempt + 1))
+        time.sleep(10 * (attempt + 1))
     raise RuntimeError(f"image upload fail: {last}")
 
 
@@ -464,8 +464,7 @@ def main():
         except Exception as e:
             print(f"[{prod['key']}] SKIP: {e}")
     if not resolved:
-        print("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
-        return
+        raise SystemExit("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
 
     pending = load_pending()
     if len(pending) < n_ideas:
@@ -525,8 +524,7 @@ def main():
     save_pending(remaining)
     print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
     if failed and not made:
-        print("  Dhyan: is run mein koi product nahi bana aur kuch fail hue. "
-              "Pending ideas next run mein dobara try honge.")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
