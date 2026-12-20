@@ -168,7 +168,6 @@ def static_ideas(n, niche):
 
 
 def upload_image(path):
-    """Printify upload: 6 retries with longer backoff, auth/shop errors turant raise."""
     data = base64.b64encode(path.read_bytes()).decode()
     payload = {"file_name": path.name, "contents": data}
     last = "unknown"
@@ -212,7 +211,6 @@ def shop_id():
 
 
 def create_product(idea, prod, res, images, provisional_price, include_all=True):
-    """Default include_all=True: Printify requires ALL provider variants in print_areas.*.variant_ids."""
     price = int(round(provisional_price * 100))
     ids = list(res["variant_ids"])
     all_ids = list(res.get("all_variant_ids") or ids)
@@ -252,7 +250,6 @@ def diagnose_mismatch(res):
 
 
 def create_with_recovery(idea, prod, res, images, price):
-    """4-tier recovery: all variants -> fresh catalog all -> subset -> alternate provider."""
     try:
         return create_product(idea, prod, res, images, price, include_all=True)
     except RuntimeError as e:
