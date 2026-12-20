@@ -168,10 +168,12 @@ def static_ideas(n, niche):
 
 
 def upload_image(path):
+    """Printify upload: 6 retries with longer backoff, auth/shop errors par turant raise."""
     data = base64.b64encode(path.read_bytes()).decode()
     payload = {"file_name": path.name, "contents": data}
     last = "unknown"
-    for attempt in range(4):
+    waits = [10, 20, 30, 45, 60, 90]  # seconds
+    for attempt in range(6):
         try:
             res = common.printify("POST", "/uploads/images.json", json=payload)
             if isinstance(res, dict) and res.get("id"):
@@ -181,13 +183,12 @@ def upload_image(path):
             last = str(e)
             low = last.lower()
             if "401" in low or "403" in low or "404" in low:
-                raise
+                raise  # auth/shop error: retry bekaar
         try:
-            time.sleep(5 * (attempt + 1))
+            time.sleep(waits[attempt])
         except Exception:
             pass
     raise RuntimeError(f"image upload fail: {last}")
-
 
 def print_areas(variant_ids, images):
     placeholders = [
