@@ -481,7 +481,7 @@ def main():
                 pending = offline_ideas(n_ideas, avoid)
                 save_pending(pending)
 
-    made, failed, art_failed, ideas_used, remaining = 0, 0, 0, 0, []
+    made, failed, art_failed, fatal_failed, ideas_used, remaining = 0, 0, 0, 0, 0, []
     started = time.time()
     budget = env_int("RUN_BUDGET_MIN", 25) * 60
     for idea in pending:
@@ -517,13 +517,16 @@ def main():
                 extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
                 print(f"  [{key}] {row['status']}{extra} | {row['note']}")
             except Exception as e:
-                print(f"  [{key}] FAIL: {e}")
+                msg = str(e)
+                print(f"  [{key}] FAIL: {msg}")
                 failed += 1
+                if "8251" in msg or "Variants do not match" in msg:
+                    fatal_failed += 1
         if [k for k in resolved if k not in idea["done"]]:
             remaining.append(idea)
     save_pending(remaining)
     print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
-    if failed and not made:
+    if fatal_failed and not made:
         raise SystemExit(1)
 
 
