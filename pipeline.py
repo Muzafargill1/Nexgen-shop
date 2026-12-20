@@ -1,7 +1,6 @@
 """Main automation: idea -> design (front/back/sleeves) -> Printify product -> price analysis -> (optional publish)."""
 import base64
 import csv
-import hashlib
 import json
 import random
 import re
@@ -60,7 +59,7 @@ def log_row(row):
 
 # ---------- 1. ideas + listing text ----------
 def offline_ideas(n, avoid):
-    """Agar GEMINI_API_KEY khali/quota khatam ho to local built-in idea generator."""
+    """Jab GEMINI_API_KEY khali ho ya Gemini fail ho to local built-in idea generator."""
     niche = env("NICHE", "funny coffee lovers").strip()
     niche_l = niche.lower()
     nice = " ".join(w.capitalize() for w in re.findall(r"[a-z0-9]+", niche_l)) or "Coffee Lover"
@@ -365,10 +364,6 @@ def _build_images(idea, art, prod, res):
 
 
 def make_product(idea, art, prod, res, niche, f):
-    wanted_positions = [p for p in prod.get("positions", ["front"]) if p in res["positions"]]
-    if "front" not in wanted_positions:
-        wanted_positions.insert(0, "front")
-
     images, shown = _build_images(idea, art, prod, res)
 
     market, msrc = pricing.market_range(prod, niche)
@@ -463,4 +458,6 @@ def main():
         try:
             resolved[prod["key"]] = (prod, resolve(prod))
             r = resolved[prod["key"]][1]
-            
+            print(f"[{prod['key']}] blueprint {r['blueprint_id']} / provider {r['provider_id']} ({r['provider_title']}), "
+                  f"positions: {', '.join(r['positions'])}")
+      
