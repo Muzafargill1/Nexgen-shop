@@ -1,4 +1,8 @@
-designs_out/
 __pycache__/
 *.pyc
+*.pyo
 .env
+*.bak
+designs_out/
+reports/
+pod_autopilot_healed.zip
