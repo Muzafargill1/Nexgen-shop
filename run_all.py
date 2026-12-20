@@ -39,7 +39,7 @@ def preflight():
     if not token:
         problems.append("PRINTIFY_TOKEN khali hai. Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye (Repository secrets mein).")
     if not gem:
-        problems.append("GEMINI_API_KEY khali hai. Secret ka naam bilkul GEMINI_API_KEY hona chahiye.")
+        say("Dhyan: GEMINI_API_KEY khali hai -> offline idea/SEO fallback use hoga, run nahi rukega.")
     elif not gem.startswith("AIza"):
         say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Shayad galat cheez paste hui hai.")
     if token:
