@@ -44,20 +44,101 @@ def env_bool(name, default=False):
     return str(env(name, str(default))).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
+# ---------- Printify token helpers ----------
+_TOKEN_CACHE = {"access": "", "exp": 0.0}
+
+
+def _clean_token(tok):
+    tok = str(tok or "").strip()
+    tok = re.sub(r"^bearer\s+", "", tok, flags=re.I).strip("\"' \n\r\t")
+    return re.sub(r"\s+", "", tok)  # beech ki spaces/newlines bhi hata do
+
+
+def _printify_tokens():
+    """PRINTIFY_TOKEN (comma/newline separated) + PRINTIFY_TOKEN_2..9."""
+    out = []
+    raw = env("PRINTIFY_TOKEN") or ""
+    for part in re.split(r"[,\n]+", raw):
+        t = _clean_token(part)
+        if t and t not in out:
+            out.append(t)
+    for i in range(2, 10):
+        t = _clean_token(env(f"PRINTIFY_TOKEN_{i}") or "")
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _oauth_access_token(force=False):
+    rt = _clean_token(env("PRINTIFY_REFRESH_TOKEN") or "")
+    cid = _clean_token(env("PRINTIFY_CLIENT_ID") or "")
+    csec = _clean_token(env("PRINTIFY_CLIENT_SECRET") or "")
+    if not (rt and cid and csec):
+        return ""
+    now = time.time()
+    if not force and _TOKEN_CACHE["access"] and _TOKEN_CACHE["exp"] > now + 60:
+        return _TOKEN_CACHE["access"]
+    r = requests.post(
+        f"{PRINTIFY_BASE}/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": rt,
+              "client_id": cid, "client_secret": csec},
+        timeout=60,
+    )
+    if r.status_code >= 400:
+        raise RuntimeError(f"Printify token refresh fail {r.status_code}: {r.text[:200]}")
+    data = r.json()
+    tok = _clean_token(data.get("access_token") or "")
+    expires_in = int(data.get("expires_in") or 3600)
+    if tok:
+        _TOKEN_CACHE["access"] = tok
+        _TOKEN_CACHE["exp"] = now + expires_in
+    return tok
+
+
 # ---------- Printify ----------
 def printify(method, path, **kwargs):
-    token = env("PRINTIFY_TOKEN", required=True)
-    token = re.sub(r"^bearer\s+", "", token, flags=re.I).strip("\"' \n")
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "User-Agent": "pod-autopilot",
-    }
+    tokens = _printify_tokens()
+    try:
+        oauth = _oauth_access_token(force=False)
+        if oauth and oauth not in tokens:
+            tokens.insert(0, oauth)
+    except Exception as e:
+        print(f"[printify] oauth refresh warning: {e}")
+    if not tokens:
+        raise SystemExit("PRINTIFY_TOKEN set karo (GitHub Secrets ya settings.env mein).")
+
     last = ""
-    for attempt in range(4):
+    token_idx = 0
+    for attempt in range(6):
+        token = tokens[token_idx] if token_idx < len(tokens) else tokens[-1]
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "pod-autopilot",
+        }
         r = requests.request(method, PRINTIFY_BASE + path, headers=headers, timeout=180, **kwargs)
         text = r.text if isinstance(r.text, str) else ""
         low = text.lower()
+
+        # 401: OAuth refresh ya agla token try karo
+        if r.status_code == 401:
+            last = f"401: {text[:300]}"
+            if token_idx + 1 < len(tokens):
+                token_idx += 1
+                continue
+            try:
+                fresh = _oauth_access_token(force=True)
+                if fresh:
+                    tokens.insert(0, fresh)
+                    token_idx = 0
+                    continue
+            except Exception as e:
+                last = f"401 + oauth refresh fail: {e}"
+            raise RuntimeError(
+                f"Printify 401: PRINTIFY_TOKEN galat/expire hai ya line break/space aa gaya hai. "
+                f"Naya token banao aur GitHub Secret update karo: {text[:200]}"
+            )
+
         retryable_400 = r.status_code == 400 and any(
             w in low for w in ("upload down", "try again", "temporarily", "timeout", "busy")
         )
@@ -141,7 +222,7 @@ _GEMINI = {"dead": ""}  # quota khatam ho jaye to is run mein dobara waqt barbaa
 def _gemini(prompt, as_json, search=False):
     if _GEMINI["dead"]:
         raise GeminiUnavailable(f"Gemini is run mein band: {_GEMINI['dead']}")
-    api_key = env("GEMINI_API_KEY") or ""
+    api_key = _clean_token(env("GEMINI_API_KEY") or "")
     if not api_key:
         _GEMINI["dead"] = "GEMINI_API_KEY khali hai"
         raise GeminiUnavailable("GEMINI_API_KEY khali hai (offline fallback use hoga)")
