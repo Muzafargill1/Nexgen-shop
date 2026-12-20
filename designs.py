@@ -12,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from common import ROOT, env
 
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
+
 INBOX = ROOT / "designs_inbox"
 MAX_SIDE = 4800
 MAX_BYTES = 3_500_000
@@ -25,9 +27,6 @@ FONT_CANDIDATES = [
 ]
 
 _IMG_AI = {"gemini_dead": False, "openrouter_dead": False}
-
-# Aapke diye hue image model IDs (priority order):
-# gemini-nano-banana-3 -> gemini-3-pro-image
 _DEFAULT_GEMINI_IMAGE_MODELS = "gemini-nano-banana-3,gemini-3-pro-image"
 
 
@@ -217,7 +216,6 @@ def _openrouter_image(prompt):
             print(f"  art: OpenRouter image ({model})")
             return img
 
-    # dynamic discovery of image-capable models
     try:
         mr = requests.get("https://openrouter.ai/api/v1/models",
                           headers={"Authorization": f"Bearer {key}"}, timeout=30)
@@ -313,26 +311,22 @@ def build_art(idea):
 
     prompt = idea["art_prompt"] + ", no text, no letters, isolated on plain white background"
 
-    # 1) Gemini image (gemini-nano-banana-3 / gemini-3-pro-image)
     if not _IMG_AI["gemini_dead"]:
         img = _gemini_image(prompt)
         if img:
             return img
 
-    # 2) OpenRouter image
     if not _IMG_AI["openrouter_dead"]:
         img = _openrouter_image(prompt)
         if img:
             return img
 
-    # 3) Pollinations
     if env("IMAGE_PROVIDER", "pollinations") == "pollinations":
         img = _pollinations_image(prompt)
         if img:
             print("  art: Pollinations image")
             return img
 
-    # 4) local fallback
     print("  art: local fallback art")
     return fallback_art(idea)
 
