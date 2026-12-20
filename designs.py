@@ -1,8 +1,5 @@
-"""Design banana: self-healing image generation.
-Chain: manual inbox -> Pollinations (turbo -> flux, 402/401/403 par turant fallback) -> HF_TOKEN
-       -> Pinterest trending prompt -> FALLBACK_IMAGE_URLS -> procedural art (never fails)."""
+"""Design banana: AI art (free), front/back/sleeve ke liye har print area ke size ke hisaab se image."""
 import glob
-import hashlib
 import random
 import time
 from io import BytesIO
@@ -15,7 +12,7 @@ from common import ROOT, env
 
 INBOX = ROOT / "designs_inbox"
 MAX_SIDE = 4800
-MAX_BYTES = 900_000
+MAX_BYTES = 3_500_000
 DARK_WORDS = ("black", "navy", "dark", "forest", "maroon", "charcoal", "brown", "royal", "purple", "burgundy",
               "bottle", "military", "indigo", "midnight", "graphite", "espresso", "storm", "heather navy")
 FONT_CANDIDATES = [
@@ -24,10 +21,9 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
 ]
-STYLE_SUFFIX = ("flat vector illustration, bold clean design, centered composition, "
-                "isolated on plain white background, no text, no letters, no words, no watermark, print-ready")
 
 
+# ---------- fonts / colors ----------
 def find_font():
     own = env("FONT_PATH")
     paths = ([own] if own else []) + sorted(glob.glob(str(ROOT / "fonts" / "*.ttf"))) + FONT_CANDIDATES
@@ -60,207 +56,81 @@ def canvas_size(w, h):
     return max(int(w * k), 200), max(int(h * k), 200)
 
 
-def _valid_image(img):
-    try:
-        if img is None:
-            return False
-        if img.width < 256 or img.height < 256:
-            return False
-        small = img.convert("RGB").resize((32, 32))
-        pixels = list(small.getdata())
-        if len(set(pixels)) < 5:
-            return False
-        white = sum(1 for r, g, b in pixels if r > 240 and g > 240 and b > 240)
-        if white == len(pixels) or white / len(pixels) > 0.95:
-            return False
-        return True
-    except Exception:
-        return False
-
-
-def _procedural_art(idea):
-    seed_str = str(idea.get("art_prompt", idea.get("slogan", "pod")))
-    seed = int(hashlib.md5(seed_str.encode()).hexdigest()[:8], 16)
-    rng = random.Random(seed)
-    w = h = 1024
-    img = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+# ---------- art ----------
+def fallback_art(idea):
+    """Jab AI image service (Pollinations) 402/503 de to local clean graphic banao."""
+    img = Image.new("RGBA", (1024, 1024), (255, 255, 255, 255))
     d = ImageDraw.Draw(img)
-    palette = [(230, 57, 70), (29, 53, 87), (241, 196, 15), (42, 157, 143), (231, 111, 81), (69, 123, 157)]
-    for _ in range(7):
-        c = rng.choice(palette)
-        r = rng.randint(120, 360)
-        cx, cy = rng.randint(0, w), rng.randint(0, h)
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=c + (255,))
-    d.ellipse([w * 0.22, h * 0.22, w * 0.78, h * 0.78], outline=(255, 255, 255, 255), width=60)
+    d.rounded_rectangle([70, 70, 954, 954], radius=48, outline=(30, 30, 30, 255), width=14)
+    d.ellipse([250, 220, 774, 744], fill=(240, 240, 240, 255), outline=(30, 30, 30, 255), width=12)
+    d.ellipse([330, 300, 694, 664], fill=(200, 40, 40, 255))
+    word = (idea.get("slogan") or "POD").strip().upper()[:1] or "P"
+    font = load_font(260)
+    tw = d.textlength(word, font=font)
+    d.text(((1024 - tw) / 2, 360), word, font=font, fill=(255, 255, 255, 255))
     return img
 
 
-def _fetch_url_art():
-    urls = [u.strip() for u in (env("FALLBACK_IMAGE_URLS", "") or "").split(",") if u.strip()]
-    if not urls:
-        return None
-    for url in random.sample(urls, min(2, len(urls))):
-        try:
-            r = requests.get(url, timeout=120)
-            if r.status_code < 400 and len(r.content) > 5000:
-                img = Image.open(BytesIO(r.content))
-                img.load()
-                if _valid_image(img):
-                    return img
-        except Exception as e:
-            print(f"  fallback image URL fail: {str(e)[:120]}")
-    return None
+def build_art(idea):
+    manual = INBOX / f"{idea['slug']}.png"
+    if manual.exists():
+        return Image.open(manual)
+    if env("IMAGE_PROVIDER", "pollinations") != "pollinations":
+        return fallback_art(idea)
 
-
-def _hf_art(prompt):
-    token = env("HF_TOKEN")
-    if not token:
-        return None
-    try:
-        r = requests.post(
-            "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"inputs": prompt, "parameters": {"width": 1024, "height": 1024}},
-            timeout=240,
-        )
-        if r.status_code == 200 and len(r.content) > 10000:
-            img = Image.open(BytesIO(r.content))
-            img.load()
-            if _valid_image(img):
-                return img
-        else:
-            print(f"  HF art fail: {r.status_code} {r.text[:120]}")
-    except Exception as e:
-        print(f"  HF art error: {str(e)[:120]}")
-    return None
-
-
-def _pollinations_art(prompt):
+    prompt = idea["art_prompt"] + ", no text, no letters, isolated on plain white background"
     token = env("POLLINATIONS_TOKEN") or ""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    models = ["turbo", "flux", None]
-    waits = [2, 8, 20, 40, 60]
+    models = ["flux", "turbo"]
     last = "unknown"
+
     for attempt in range(5):
-        model = models[min(attempt, len(models) - 1)]
-        params = {"width": 1024, "height": 1024, "nologo": "true", "enhance": "true",
+        model = models[min(attempt // 3, len(models) - 1)]
+        params = {"width": 1024, "height": 1024, "nologo": "true", "model": model,
                   "seed": random.randint(1, 10**6)}
-        if model:
-            params["model"] = model
         if not token:
             params["referrer"] = "pod-autopilot"
         try:
-            time.sleep(waits[attempt])
-        except Exception:
-            pass
-        try:
-            r = requests.get("https://image.pollinations.ai/prompt/" + quote(prompt),
-                             params=params, headers=headers, timeout=180)
-        except Exception as e:
-            last = f"network: {str(e)[:100]}"
+            time.sleep(16 if attempt == 0 else min(90, 20 + 15 * attempt))
+            r = requests.get(
+                "https://image.pollinations.ai/prompt/" + quote(prompt),
+                params=params, headers=headers, timeout=240,
+            )
+        except requests.RequestException as e:
+            last = f"network: {e}"
             continue
-        if r.status_code in (401, 402, 403, 404):
-            last = f"{model or 'default'} {r.status_code}: {r.text[:100]}"
-            break
-        if r.status_code >= 400:
-            last = f"{model or 'default'} {r.status_code}: {r.text[:120]}"
+        if r.status_code in (402, 429, 500, 502, 503, 504) or r.status_code >= 400:
+            last = f"{model} {r.status_code}: {r.text[:120]}"
             continue
         try:
-            img = Image.open(BytesIO(r.content))
-            img.load()
-            if _valid_image(img):
-                return img
-            last = f"{model or 'default'}: invalid image"
+            return Image.open(BytesIO(r.content))
         except Exception as e:
-            last = f"bad image: {str(e)[:100]}"
-    print(f"  Pollinations fail (last: {last})")
-    return None
+            last = f"bad image: {e}"
+            continue
 
-
-def _pinterest_trend_art():
-    if not (env("PINTEREST_INSPIRATION_BOARD_ID") or env("PINTEREST_BOARD_ID")):
-        return None
-    try:
-        import trends
-        data = trends.get_trends(force=False, niche=env("NICHE", "funny coffee lovers"))
-        themes = data.get("themes", [])[:3]
-        keywords = data.get("keywords", [])[:3]
-        if not themes and not keywords:
-            return None
-        visual = themes[0] if themes else "bold minimal graphic"
-        kw = keywords[0] if keywords else env("NICHE", "coffee lover")
-        prompt = f"{visual}, illustration of {kw}, {STYLE_SUFFIX}"
-        print(f"  Pinterest trending prompt: {prompt[:120]}")
-        img = _pollinations_art(prompt)
-        if img is not None:
-            return img
-        img = _hf_art(prompt)
-        if img is not None:
-            return img
-    except Exception as e:
-        print(f"  Pinterest trend art fail: {str(e)[:120]}")
-    return None
-
-
-def build_art(idea):
-    try:
-        manual = INBOX / f"{idea['slug']}.png"
-        if manual.exists():
-            try:
-                img = Image.open(manual)
-                img.load()
-                if _valid_image(img):
-                    return img
-            except Exception as e:
-                print(f"  manual inbox image kharab: {e}")
-    except Exception:
-        pass
-
-    if env("IMAGE_PROVIDER", "pollinations") == "pollinations":
-        try:
-            prompt = f"{idea['art_prompt']}, {STYLE_SUFFIX}"
-            img = _pollinations_art(prompt)
-            if img is not None:
-                return img
-            img = _hf_art(prompt)
-            if img is not None:
-                print("  art fallback: Hugging Face FLUX")
-                return img
-            img = _pinterest_trend_art()
-            if img is not None:
-                print("  art fallback: Pinterest trending")
-                return img
-        except Exception as e:
-            print(f"  AI art exception: {str(e)[:120]}")
-
-    try:
-        img = _fetch_url_art()
-        if img is not None:
-            print("  art fallback: FALLBACK_IMAGE_URLS")
-            return img
-    except Exception:
-        pass
-
-    print("  art fallback: procedural (always valid)")
-    return _procedural_art(idea)
+    print(f"  art AI fail ({last}) -> local fallback art use kar raha hoon")
+    return fallback_art(idea)
 
 
 def remove_bg(img):
     img = img.convert("RGBA")
-    try:
-        if img.getextrema()[3][0] < 255:
-            return img
-    except Exception:
-        pass
+    if img.getextrema()[3][0] < 255:
+        return img
     try:
         from rembg import remove
         return remove(img)
-    except Exception:
-        px = [(r, g, b, 0) if r > 240 and g > 240 and b > 240 else (r, g, b, a) for r, g, b, a in img.getdata()]
-        img.putdata(px)
+    except ImportError:
+        px = img.load()
+        w, h = img.size
+        for y in range(h):
+            for x in range(w):
+                r, g, b, a = px[x, y]
+                if r > 240 and g > 240 and b > 240:
+                    px[x, y] = (r, g, b, 0)
         return img
 
 
+# ---------- text helpers ----------
 def _wrap(words, font, draw, max_w):
     lines, cur = [], ""
     for w in words:
@@ -309,7 +179,7 @@ def compose_front(art, slogan, size, color):
         art = art.crop(bbox)
     has_text = bool(slogan)
     max_w, max_h = int(w * 0.94), int(h * (0.76 if has_text else 0.94))
-    k = min(max_w / max(art.width, 1), max_h / max(art.height, 1))
+    k = min(max_w / art.width, max_h / art.height)
     art = art.resize((max(int(art.width * k), 1), max(int(art.height * k), 1)), Image.LANCZOS)
     top = int(h * 0.03)
     canvas.paste(art, ((w - art.width) // 2, top), art)
@@ -339,7 +209,7 @@ def compose_position(position, idea, art, size, color):
 
 
 def save_png(img, path):
-    for _ in range(8):
+    for _ in range(6):
         img.save(path, optimize=True)
         if path.stat().st_size < MAX_BYTES:
             return path
