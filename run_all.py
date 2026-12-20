@@ -28,20 +28,28 @@ def run(cmd, cwd=None):
     return subprocess.run(cmd, cwd=cwd or ROOT)
 
 
-# ---------- 1. secrets check ----------
 def preflight():
     token = common.env("PRINTIFY_TOKEN") or ""
     gem = common.env("GEMINI_API_KEY") or ""
+    orkey = common.env("OPENROUTER_API_KEY") or ""
     say("== Secrets check ==")
-    say(f"PRINTIFY_TOKEN : {'set' if token else 'KHALI'} | lambai {len(token)} | shuruaat '{token[:3]}'")
-    say(f"GEMINI_API_KEY : {'set' if gem else 'KHALI'} | lambai {len(gem)} | shuruaat '{gem[:4]}'")
+    say(f"PRINTIFY_TOKEN    : {'set' if token else 'KHALI'} | lambai {len(token)} | shuruaat '{token[:3]}'")
+    say(f"GEMINI_API_KEY    : {'set' if gem else 'KHALI'} | lambai {len(gem)} | shuruaat '{gem[:4]}'")
+    say(f"OPENROUTER_API_KEY: {'set' if orkey else 'KHALI'} | lambai {len(orkey)} | shuruaat '{orkey[:4]}'")
+    say(f"AI text models    : {common.env('GEMINI_MODELS') or 'gemini-2.5-flash,gemini-3.5-flash-lite,gemini-3.8-flash'}")
+    say(f"AI image models   : {common.env('GEMINI_IMAGE_MODELS') or 'gemini-nano-banana-3,gemini-3-pro-image'}")
+
     problems, network_only = [], False
     if not token:
         problems.append("PRINTIFY_TOKEN khali hai. Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye (Repository secrets mein).")
-    if not gem:
-        say("Dhyan: GEMINI_API_KEY khali hai -> offline idea/SEO fallback use hoga, run nahi rukega.")
-    elif not gem.startswith("AIza"):
-        say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Shayad galat cheez paste hui hai.")
+    if not gem and not orkey:
+        say("Dhyan: GEMINI_API_KEY aur OPENROUTER_API_KEY dono khali hain -> offline idea/SEO fallback use hoga, run nahi rukega.")
+    elif not gem:
+        say("Dhyan: GEMINI_API_KEY khali hai, OPENROUTER_API_KEY use hoga.")
+    elif not orkey:
+        say("Dhyan: OPENROUTER_API_KEY khali hai, sirf Gemini use hoga.")
+    if gem and not gem.startswith("AIza"):
+        say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Agar Gemini fail ho to OpenRouter automatic chal jayega.")
     if token:
         if not token.startswith("eyJ") or len(token) < 150:
             say("Dhyan: Printify token lamba hota hai (200+ akshar) aur 'eyJ' se shuru hota hai. "
@@ -64,7 +72,6 @@ def preflight():
     return True
 
 
-# ---------- 2. catalog lookup mode ----------
 def catalog_mode(args):
     p = subprocess.run([sys.executable, "find_catalog.py", *shlex.split(args)], cwd=ROOT, capture_output=True, text=True)
     out = (p.stdout or "") + (p.stderr or "")
@@ -73,7 +80,6 @@ def catalog_mode(args):
     return p.returncode
 
 
-# ---------- 3. save logs ----------
 def save_logs(cwd=None):
     cwd = cwd or ROOT
     run(["git", "config", "user.name", "autopilot"], cwd)
@@ -96,7 +102,6 @@ def save_logs(cwd=None):
     return False
 
 
-# ---------- main ----------
 def main():
     if not preflight():
         return 1
@@ -110,7 +115,12 @@ def main():
         write_summary("## ❌ Self test fail\nKoi file galat upload hui hai. Saari files dobara upload karo.")
         return 1
 
-    steps = [] if only_report else [("Naye products", "pipeline.py"), ("Flop fixer", "flops.py"), ("Pinterest", "pinterest.py")]
+    steps = [] if only_report else [
+        ("Naye products", "pipeline.py"),
+        ("Publish drafts", "publish_all.py"),
+        ("Flop fixer", "flops.py"),
+        ("Pinterest", "pinterest.py"),
+    ]
     steps.append(("Sales report", "analyze.py"))
     results = []
     for label, script in steps:
