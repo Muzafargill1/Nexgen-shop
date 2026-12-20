@@ -36,7 +36,6 @@ def run(cmd, cwd=None):
 
 
 def preflight():
-    """Returns True/False (bool) — tests isi par based hain."""
     token = common.clean_secret(common.env("PRINTIFY_TOKEN") or "")
     gem = common.clean_secret(common.env("GEMINI_API_KEY") or "")
     say("== Secrets check ==")
@@ -72,8 +71,8 @@ def preflight():
 
     if not gem:
         warnings.append("GEMINI_API_KEY khali hai — ideas/trends ke liye static fallback chalega.")
-    elif not gem.startswith("AIza"):
-        warnings.append("GEMINI_API_KEY 'AIza' se shuru nahi hoti; shayad galat key hai.")
+    elif not (gem.startswith("AIza") or gem.startswith("AQ.")):
+        warnings.append("GEMINI_API_KEY ka format naya lagta hai; agar Gemini fail ho to key dobara check karo.")
 
     for w in warnings:
         say(f"NOTE: {w}")
