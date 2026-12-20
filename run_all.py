@@ -1,5 +1,6 @@
 """Ek hi entry point: GitHub workflow sirf `python run_all.py` chalata hai.
-Steps: secrets check -> self test -> products -> flop fixer -> Pinterest -> sales report -> self healer -> logs save."""
+Steps: preflight (token scope check) -> self test -> products -> flop fixer -> Pinterest
+       -> sales report -> self healer -> logs save."""
 import os
 import shlex
 import subprocess
@@ -21,7 +22,7 @@ def say(msg=""):
 
 def write_summary(text):
     if SUMMARY:
-        with open(SUMMARY, "a", encoding="utf-8") as f:
+        with open(SUMMARY, "w", encoding="utf-8") as f:
             f.write(text + "\n")
 
 
@@ -30,38 +31,44 @@ def run(cmd, cwd=None):
 
 
 def preflight():
-    token = common.env("PRINTIFY_TOKEN") or ""
-    gem = common.env("GEMINI_API_KEY") or ""
+    token = common.clean_secret(common.env("PRINTIFY_TOKEN") or "")
+    gem = common.clean_secret(common.env("GEMINI_API_KEY") or "")
     say("== Secrets check ==")
     say(f"PRINTIFY_TOKEN : {'set' if token else 'KHALI'} | lambai {len(token)} | shuruaat '{token[:3]}'")
     say(f"GEMINI_API_KEY : {'set' if gem else 'KHALI'} | lambai {len(gem)} | shuruaat '{gem[:4]}'")
-    problems, network_only = [], False
+    problems, warnings = [], []
+
     if not token:
-        problems.append("PRINTIFY_TOKEN khali hai. Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye (Repository secrets mein).")
+        problems.append("PRINTIFY_TOKEN khali hai. GitHub Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye.")
+    else:
+        diag = common.token_diagnosis(token)
+        if not diag["starts_eyJ"] or diag["parts"] != 3:
+            problems.append(
+                f"PRINTIFY_TOKEN format galat hai (len={diag['length']}, starts_eyJ={diag['starts_eyJ']}, "
+                f"parts={diag['parts']}). Printify JWT token ('eyJ...') copy karo, Bearer/quotes/spaces hatao.")
+        elif diag["expired"]:
+            problems.append("PRINTIFY_TOKEN EXPIRE ho gaya hai. Printify se NAYA token generate karo.")
+        else:
+            mw = common.missing_write_scopes(token)
+            if mw:
+                problems.append(
+                    f"PRINTIFY_TOKEN read-only hai — write scopes missing: {', '.join(mw)}. "
+                    "Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
+                    "(shops, products, orders, catalog, print_providers, uploads — READ + WRITE) select karo.")
+            else:
+                try:
+                    shops = common.printify("GET", "/shops.json")
+                    say("Printify token theek hai. Shops:\n" + common.format_shops(shops))
+                except requests.RequestException as e:
+                    problems.append(f"Printify tak pahunch nahi paya (network): {str(e)[:150]}")
+                except Exception as e:
+                    problems.append(str(e))
+
     if not gem:
-        problems.append("GEMINI_API_KEY khali hai. Secret ka naam bilkul GEMINI_API_KEY hona chahiye.")
+        warnings.append("GEMINI_API_KEY khali hai — ideas/trends ke liye static fallback chalega.")
     elif not gem.startswith("AIza"):
-        say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Shayad galat cheez paste hui hai.")
-    if token:
-        if not token.startswith("eyJ") or len(token) < 150:
-            say("Dhyan: Printify token lamba hota hai (200+ akshar) aur 'eyJ' se shuru hota hai. "
-                "Aapka secret is jaisa nahi dikhta: shayad shop ID ya koi aur cheez paste hui hai.")
-        try:
-            shops = common.printify("GET", "/shops.json")
-            say("Printify token theek hai. Shops:\n" + common.format_shops(shops))
-        except requests.RequestException as e:
-            problems.append(f"Printify tak pahunch nahi paya (network masla, token ka nahi): {str(e)[:120]}. Thodi der baad dobara run karo.")
-            network_only = True
-        except Exception as e:
-            problems.append(str(e))
-    if problems:
-        say("\nPROBLEM:\n- " + "\n- ".join(problems))
-        if not network_only:
-            say("\nKaise theek karein: Printify > My Account > Connections > API tokens > Generate (saare scopes) > copy.\n"
-                "Phir GitHub > Settings > Secrets and variables > Actions > Repository secrets > PRINTIFY_TOKEN > Update.")
-        write_summary("## ❌ Secrets mein problem\n" + "\n".join(f"- {p}" for p in problems))
-        return False
-    return True
+        warnings.append("GEMINI_API_KEY 'AIza' se shuru nahi hoti; shayad galat key hai.")
+    return (not problems), problems, warnings
 
 
 def catalog_mode(args):
@@ -77,26 +84,37 @@ def save_logs(cwd=None):
     run(["git", "config", "user.name", "autopilot"], cwd)
     run(["git", "config", "user.email", "autopilot@users.noreply.github.com"], cwd)
     run(["git", "add", "-A"], cwd)
-    run(["git", "reset", "-q", "--", "designs_out", "designs_inbox", "__pycache__"], cwd)
+    run(["git", "reset", "-q", "--", "designs_out", "__pycache__"], cwd)
     if run(["git", "diff", "--cached", "--quiet"], cwd).returncode == 0:
         say("Koi change nahi, logs save karne ki zarurat nahi.")
         return True
     if run(["git", "commit", "-q", "-m", "update logs"], cwd).returncode != 0:
         return False
-    branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip() or "main"
+    branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd,
+                            capture_output=True, text=True).stdout.strip() or "main"
     for _ in range(3):
         if run(["git", "pull", "--rebase", "--autostash", "origin", branch], cwd).returncode == 0 and \
                 run(["git", "push", "origin", f"HEAD:{branch}"], cwd).returncode == 0:
             say("Logs save ho gaye.")
             return True
         time.sleep(5)
-    say("Logs push nahi ho sake (3 koshish).")
+    say("Logs push nahi ho sake (3 koshish). permissions: contents: write check karo.")
     return False
 
 
 def main():
-    if not preflight():
+    ok, problems, warnings = preflight()
+    if not ok:
+        say("\nPROBLEM:\n- " + "\n- ".join(problems))
+        lines = ["## ❌ Secrets / Token problem"] + [f"- {p}" for p in problems]
+        if warnings:
+            lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
+        lines += ["", "**Fix:** Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
+                       "(READ+WRITE: shops, products, orders, catalog, print_providers, uploads) > copy > "
+                       "GitHub Secret `PRINTIFY_TOKEN` update karo."]
+        write_summary("\n".join(lines))
         return 1
+
     catalog_args = os.getenv("CATALOG_ARGS", "").strip()
     if catalog_args:
         return catalog_mode(catalog_args)
@@ -134,6 +152,8 @@ def main():
             print(f"notify fail: {e}")
 
     lines = ["## Run status"] + [f"- {'✅' if rc == 0 else '❌'} {label}" for label, rc in results]
+    if warnings:
+        lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
     lines.append("\nProducts: `products_log.csv`. Report: `reports/report_latest.md`. Heal: `reports/heal_latest.md`.")
     write_summary("\n".join(lines))
     return 1 if failed else 0
