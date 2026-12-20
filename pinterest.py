@@ -1,8 +1,4 @@
-"""Pinterest auto-pins: live Etsy products ke mockup + link ke saath roz kuch pins.
-
-Zaroori: Pinterest developer app (developers.pinterest.com), board ID, aur access token (ya refresh token + app id/secret).
-Dhyan: Pinterest 'Trial access' mein pins sirf aapko dikhte hain; sabko dikhne ke liye 'Standard access' ki approval chahiye.
-"""
+"""Pinterest auto-pins + trend signal reading (text only, no image downloads)."""
 import json
 import time
 from datetime import date, timedelta
@@ -55,6 +51,33 @@ def create_pin(token, board_id, title, description, link, image_url):
     return r.json().get("id", "")
 
 
+def fetch_board_pins(board_id, max_pins=50):
+    """Text-only trend signal from a board (no image downloads - copyright safe)."""
+    if not board_id:
+        return []
+    try:
+        token = access_token()
+    except Exception as e:
+        print(f"[pinterest] board read fail (no token): {str(e)[:120]}")
+        return []
+    try:
+        r = requests.get(f"{API}/boards/{board_id}/pins",
+                         headers={"Authorization": f"Bearer {token}"},
+                         params={"page_size": min(max_pins, 50)}, timeout=30)
+        if r.status_code >= 400:
+            print(f"[pinterest] board read fail {r.status_code}: {r.text[:120]}")
+            return []
+        out = []
+        for pin in r.json().get("items", []):
+            txt = " ".join(str(pin.get(k, "")) for k in ("title", "description")).strip()
+            if txt:
+                out.append(txt[:120])
+        return out[:max_pins]
+    except Exception as e:
+        print(f"[pinterest] board read error: {e}")
+        return []
+
+
 def etsy_link(p):
     return f"https://www.etsy.com/listing/{p['external']['id']}"
 
@@ -68,7 +91,6 @@ def pick_image(p, n):
 
 
 def pin_text(p, log_row, n):
-    """Pehla pin: pipeline ka bana text. Repin: Gemini se naya angle (fail ho to title)."""
     if n == 0 and log_row and log_row.get("pin_title"):
         title, desc = log_row["pin_title"], log_row.get("pin_description") or p.get("title", "")
     else:
@@ -97,7 +119,7 @@ def choose(products, state):
         if s["last"] and today() - date.fromisoformat(s["last"]) < repeat:
             continue
         out.append((s["count"], str(p.get("created_at", "")), p))
-    out.sort(key=lambda x: (x[0], x[1]))  # kam pinned pehle
+    out.sort(key=lambda x: (x[0], x[1]))
     return [p for _, _, p in out]
 
 
