@@ -1,6 +1,4 @@
-"""Ek hi entry point: GitHub workflow sirf `python run_all.py` chalata hai.
-Steps: preflight (token scope check) -> self test -> products -> flop fixer -> Pinterest
-       -> sales report -> self healer -> logs save."""
+"""Ek hi entry point: GitHub workflow sirf `python run_all.py` chalata hai."""
 import os
 import shlex
 import subprocess
@@ -14,7 +12,6 @@ import common
 
 ROOT = Path(__file__).parent
 SUMMARY = os.getenv("GITHUB_STEP_SUMMARY")
-_SUMMARY_WRITTEN = False
 
 
 def say(msg=""):
@@ -22,74 +19,52 @@ def say(msg=""):
 
 
 def write_summary(text):
-    global _SUMMARY_WRITTEN
-    if not SUMMARY:
-        return
-    mode = "a" if _SUMMARY_WRITTEN else "w"
-    with open(SUMMARY, mode, encoding="utf-8") as f:
-        f.write(text + "\n")
-    _SUMMARY_WRITTEN = True
+    if SUMMARY:
+        with open(SUMMARY, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
 
 
 def run(cmd, cwd=None):
     return subprocess.run(cmd, cwd=cwd or ROOT)
 
 
+# ---------- 1. secrets check ----------
 def preflight():
-    token = common.clean_secret(common.env("PRINTIFY_TOKEN") or "")
-    gem = common.clean_secret(common.env("GEMINI_API_KEY") or "")
+    token = common.env("PRINTIFY_TOKEN") or ""
+    gem = common.env("GEMINI_API_KEY") or ""
     say("== Secrets check ==")
     say(f"PRINTIFY_TOKEN : {'set' if token else 'KHALI'} | lambai {len(token)} | shuruaat '{token[:3]}'")
     say(f"GEMINI_API_KEY : {'set' if gem else 'KHALI'} | lambai {len(gem)} | shuruaat '{gem[:4]}'")
-    problems, warnings = [], []
-
+    problems, network_only = [], False
     if not token:
-        problems.append("PRINTIFY_TOKEN khali hai. GitHub Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye.")
-    else:
-        diag = common.token_diagnosis(token)
-        if not diag["starts_eyJ"] or diag["parts"] != 3:
-            problems.append(
-                f"PRINTIFY_TOKEN format galat hai (len={diag['length']}, starts_eyJ={diag['starts_eyJ']}, "
-                f"parts={diag['parts']}). Printify JWT token ('eyJ...') copy karo, Bearer/quotes/spaces hatao.")
-        elif diag["expired"]:
-            problems.append("PRINTIFY_TOKEN EXPIRE ho gaya hai. Printify se NAYA token generate karo.")
-        else:
-            mw = common.missing_write_scopes(token)
-            if mw:
-                problems.append(
-                    f"PRINTIFY_TOKEN read-only hai — write scopes missing: {', '.join(mw)}. "
-                    "Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
-                    "(shops, products, orders, catalog, print_providers, uploads — READ + WRITE) select karo.")
-            else:
-                try:
-                    shops = common.printify("GET", "/shops.json")
-                    say("Printify token theek hai. Shops:\n" + common.format_shops(shops))
-                except requests.RequestException as e:
-                    problems.append(f"Printify tak pahunch nahi paya (network): {str(e)[:150]}")
-                except Exception as e:
-                    problems.append(str(e))
-
+        problems.append("PRINTIFY_TOKEN khali hai. Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye (Repository secrets mein).")
     if not gem:
-        warnings.append("GEMINI_API_KEY khali hai — ideas/trends ke liye static fallback chalega.")
-    elif not (gem.startswith("AIza") or gem.startswith("AQ.")):
-        warnings.append("GEMINI_API_KEY ka format naya lagta hai; agar Gemini fail ho to key dobara check karo.")
-
-    for w in warnings:
-        say(f"NOTE: {w}")
-
+        problems.append("GEMINI_API_KEY khali hai. Secret ka naam bilkul GEMINI_API_KEY hona chahiye.")
+    elif not gem.startswith("AIza"):
+        say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Shayad galat cheez paste hui hai.")
+    if token:
+        if not token.startswith("eyJ") or len(token) < 150:
+            say("Dhyan: Printify token lamba hota hai (200+ akshar) aur 'eyJ' se shuru hota hai. "
+                "Aapka secret is jaisa nahi dikhta: shayad shop ID ya koi aur cheez paste hui hai.")
+        try:
+            shops = common.printify("GET", "/shops.json")
+            say("Printify token theek hai. Shops:\n" + common.format_shops(shops))
+        except requests.RequestException as e:
+            problems.append(f"Printify tak pahunch nahi paya (network masla, token ka nahi): {str(e)[:120]}. Thodi der baad dobara run karo.")
+            network_only = True
+        except Exception as e:
+            problems.append(str(e))
     if problems:
         say("\nPROBLEM:\n- " + "\n- ".join(problems))
-        lines = ["## ❌ Secrets / Token problem"] + [f"- {p}" for p in problems]
-        if warnings:
-            lines += ["", "## Notes"] + [f"- {w}" for w in warnings]
-        lines += ["", "**Fix:** Printify > My Account > Connections > API tokens > Generate NEW token > ALL scopes "
-                       "(READ+WRITE: shops, products, orders, catalog, print_providers, uploads) > copy > "
-                       "GitHub Secret `PRINTIFY_TOKEN` update karo."]
-        write_summary("\n".join(lines))
+        if not network_only:
+            say("\nKaise theek karein: Printify > My Account > Connections > API tokens > Generate (saare scopes) > copy.\n"
+                "Phir GitHub > Settings > Secrets and variables > Actions > Repository secrets > PRINTIFY_TOKEN > Update.")
+        write_summary("## ❌ Secrets mein problem\n" + "\n".join(f"- {p}" for p in problems))
         return False
     return True
 
 
+# ---------- 2. catalog lookup mode ----------
 def catalog_mode(args):
     p = subprocess.run([sys.executable, "find_catalog.py", *shlex.split(args)], cwd=ROOT, capture_output=True, text=True)
     out = (p.stdout or "") + (p.stderr or "")
@@ -98,6 +73,7 @@ def catalog_mode(args):
     return p.returncode
 
 
+# ---------- 3. save logs ----------
 def save_logs(cwd=None):
     cwd = cwd or ROOT
     run(["git", "config", "user.name", "autopilot"], cwd)
@@ -109,18 +85,18 @@ def save_logs(cwd=None):
         return True
     if run(["git", "commit", "-q", "-m", "update logs"], cwd).returncode != 0:
         return False
-    branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd,
-                            capture_output=True, text=True).stdout.strip() or "main"
+    branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip() or "main"
     for _ in range(3):
         if run(["git", "pull", "--rebase", "--autostash", "origin", branch], cwd).returncode == 0 and \
                 run(["git", "push", "origin", f"HEAD:{branch}"], cwd).returncode == 0:
             say("Logs save ho gaye.")
             return True
         time.sleep(5)
-    say("Logs push nahi ho sake (3 koshish). permissions: contents: write check karo.")
+    say("Logs push nahi ho sake (3 koshish).")
     return False
 
 
+# ---------- main ----------
 def main():
     if not preflight():
         return 1
@@ -134,15 +110,8 @@ def main():
         write_summary("## ❌ Self test fail\nKoi file galat upload hui hai. Saari files dobara upload karo.")
         return 1
 
-    steps = [] if only_report else [
-        ("Naye products", "pipeline.py"),
-        ("Flop fixer", "flops.py"),
-        ("Pinterest", "pinterest.py"),
-    ]
+    steps = [] if only_report else [("Naye products", "pipeline.py"), ("Flop fixer", "flops.py"), ("Pinterest", "pinterest.py")]
     steps.append(("Sales report", "analyze.py"))
-    if not only_report:
-        steps.append(("Self healer", "healer.py"))
-
     results = []
     for label, script in steps:
         say(f"\n== {label} ({script}) ==")
@@ -151,19 +120,10 @@ def main():
     saved = save_logs()
     results.append(("Logs save", 0 if saved else 1))
 
-    failed = [(label, rc) for label, rc in results if rc != 0]
-    if failed and common.env_bool("NOTIFY", False):
-        try:
-            from notify import notify
-            notify(f"⚠️ POD autopilot: {len(failed)} step fail",
-                   "Failed steps: " + ", ".join(label for label, _ in failed))
-        except Exception as e:
-            print(f"notify fail: {e}")
-
     lines = ["## Run status"] + [f"- {'✅' if rc == 0 else '❌'} {label}" for label, rc in results]
-    lines.append("\nProducts: `products_log.csv`. Report: `reports/report_latest.md`. Heal: `reports/heal_latest.md`.")
+    lines.append("\nProducts: `products_log.csv`. Report: `reports/report_latest.md`.")
     write_summary("\n".join(lines))
-    return 1 if failed else 0
+    return 1 if any(rc for _, rc in results) else 0
 
 
 if __name__ == "__main__":
