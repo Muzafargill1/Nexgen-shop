@@ -1,7 +1,9 @@
 """Main automation: idea -> design (front/back/sleeves) -> Printify product -> price analysis -> (optional publish)."""
 import base64
 import csv
+import hashlib
 import json
+import random
 import re
 import time
 from datetime import date
@@ -57,8 +59,96 @@ def log_row(row):
 
 
 # ---------- 1. ideas + listing text ----------
+def offline_ideas(n, avoid):
+    """Agar GEMINI_API_KEY khali/quota khatam ho to local built-in idea generator."""
+    niche = env("NICHE", "funny coffee lovers").strip()
+    niche_l = niche.lower()
+    nice = " ".join(w.capitalize() for w in re.findall(r"[a-z0-9]+", niche_l)) or "Coffee Lover"
+    seed = f"{date.today().isoformat()}|{niche_l}|{len(avoid)}|{random.randint(1, 99999)}"
+    rng = random.Random(seed)
+
+    templates = [
+        ("{N} Club", "{n} club badge emblem, flat vector illustration, bold simple icon, white background"),
+        ("Powered By {N}", "retro {n} power symbol illustration, bold simple vector, white background"),
+        ("Certified {N} Lover", "heart and {n} badge illustration, flat bold vector, white background"),
+        ("Born To {N}", "funny {n} character illustration, bold flat vector, white background"),
+        ("One More {N}", "playful {n} mascot illustration, bold flat vector, white background"),
+        ("Weekend {N} Mode", "relaxed {n} weekend icon illustration, bold flat vector, white background"),
+        ("Professional {N} Enthusiast", "clever {n} emblem illustration, bold flat vector, white background"),
+        ("Keep Calm And {N}", "minimal {n} shield crest illustration, bold flat vector, white background"),
+        ("{N} & Chill", "cozy {n} illustration, bold simple vector, white background"),
+        ("Retro {N} Vibes", "vintage sunburst {n} illustration, bold flat vector, white background"),
+        ("Just A {N} Thing", "simple {n} doodle emblem, bold flat vector, white background"),
+        ("Fueled By {N}", "dynamic {n} lightning badge illustration, bold flat vector, white background"),
+    ]
+    backs = ["NO FILTER NEEDED", "ZERO REGRETS", "ALL DAY LONG", "ONE MORE TIME", "STAY COZY", "GOOD VIBES ONLY", "MADE FOR FANS"]
+    sleeves = ["CREW", "CLUB", "MODE", "LIFE", "VIBES", "FAN"]
+    generic_tags = ["gift idea", "funny gift", "lover gift", "graphic tee", "unisex gift", "birthday gift",
+                    "present idea", "novelty gift", "trendy apparel", "daily wear", "casual wear"]
+
+    niche_words = [w for w in re.findall(r"[a-z0-9]+", niche_l) if len(w) >= 2][:4]
+    used_slugs = {slugify(t) for t in avoid}
+    out = []
+    attempts = 0
+    while len(out) < n and attempts < n * 10 + 10:
+        attempts += 1
+        tpl, art = rng.choice(templates)
+        fill = rng.choice([nice, " ".join(w.capitalize() for w in niche_words) or nice])
+        slogan = tpl.format(N=fill)
+        slug = slugify(slogan)
+        if slug in used_slugs:
+            slogan = f"{slogan} {attempts}"
+            slug = slugify(slogan)
+        used_slugs.add(slug)
+        back = rng.choice(backs)
+        sleeve = rng.choice(sleeves)
+        title = f"Funny {nice} Gift Idea - {slogan} Present"
+        if len(title) > 110:
+            title = title[:110].rsplit(" ", 1)[0]
+        tags = []
+        for w in niche_words:
+            tags.append(w[:20])
+        tags += [w[:20] for w in slogan.lower().split() if len(w) > 2]
+        tags += rng.sample(generic_tags, k=6)
+        clean_tags, seen = [], set()
+        for t in tags:
+            t = t.strip()[:20]
+            if t and t.lower() not in seen:
+                seen.add(t.lower())
+                clean_tags.append(t)
+        while len(clean_tags) < 13:
+            cand = f"{nice.lower()} {len(clean_tags)}"[:20]
+            if cand.lower() not in seen:
+                seen.add(cand.lower())
+                clean_tags.append(cand)
+        clean_tags = clean_tags[:13]
+        desc = (f"Celebrate your love for {niche} with this original '{slogan}' design. "
+                f"Perfect as a fun gift for friends, family, or anyone who enjoys {niche}. "
+                f"Great for birthdays, holidays, weekends, and everyday casual wear. "
+                f"Bold graphic style that stands out and starts conversations wherever you go. "
+                f"Pair it with jeans or shorts for a relaxed look. "
+                f"An easy present idea for {niche} fans and a cheerful addition to any wardrobe.")
+        out.append({
+            "slogan": slogan,
+            "art_prompt": art.format(n=niche_l),
+            "back_text": back,
+            "sleeve_text": sleeve,
+            "title": title,
+            "tags": clean_tags,
+            "description": desc,
+            "pin_title": f"{slogan} | {nice} Gift Idea"[:90],
+            "pin_description": f"Funny {niche} gift idea with '{slogan}' design. Great present for {niche} lovers."[:400],
+            "slug": slug,
+            "done": [],
+        })
+    return out[:n]
+
+
 def generate_ideas(n, avoid):
     niche = env("NICHE", "funny coffee lovers")
+    if not (env("GEMINI_API_KEY") or ""):
+        print("  GEMINI_API_KEY khali hai -> offline idea generator use ho raha hai")
+        return offline_ideas(n, avoid)
     prompt = f"""You are an Etsy print-on-demand merch strategist. Today is {date.today():%d %B %Y}.
 Niche: {niche}
 Create {n} ORIGINAL apparel design ideas that fit this niche and any upcoming season/occasion.
@@ -78,7 +168,11 @@ Avoid ideas similar to these already used: {avoid[:40]}
 
 Return a JSON list of objects with keys:
 slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title, pin_description"""
-    ideas = common.gemini_json(prompt)
+    try:
+        ideas = common.gemini_json(prompt)
+    except Exception as e:
+        print(f"  Gemini idea generation fail ({str(e)[:120]}) -> offline idea generator use ho raha hai")
+        return offline_ideas(n, avoid)
     if isinstance(ideas, dict):
         ideas = ideas.get("ideas", [])
     cleaned = []
@@ -96,6 +190,8 @@ slogan, art_prompt, back_text, sleeve_text, title, tags, description, pin_title,
         i["slug"] = slugify(i["slogan"])
         i["done"] = []
         cleaned.append(i)
+    if not cleaned:
+        return offline_ideas(n, avoid)
     return cleaned[:n]
 
 
@@ -293,7 +389,6 @@ def make_product(idea, art, prod, res, niche, f):
         shown = ["front"]
         note += "; extra prints hata diye (mehnge the)"
 
-    # Automatic decision: agar abhi bhi viable nahi, to doosra provider try karo
     if cost_known and decisions and not viable:
         try:
             alt = resolve(prod, use_cache=False, exclude_providers={res["provider_id"]})
@@ -368,69 +463,4 @@ def main():
         try:
             resolved[prod["key"]] = (prod, resolve(prod))
             r = resolved[prod["key"]][1]
-            print(f"[{prod['key']}] blueprint {r['blueprint_id']} / provider {r['provider_id']} ({r['provider_title']}), "
-                  f"positions: {', '.join(r['positions'])}")
-        except Exception as e:
-            print(f"[{prod['key']}] SKIP: {e}")
-    if not resolved:
-        raise SystemExit("Koi product type resolve nahi hua. products.json aur Printify token check karo.")
-
-    pending = load_pending()
-    if len(pending) < n_ideas:
-        avoid = past_titles() + [p["title"] for p in pending]
-        try:
-            pending += generate_ideas(n_ideas - len(pending), avoid)
-            save_pending(pending)
-        except Exception as e:
-            print(f"Idea generation fail: {e}")
-            if not pending:
-                raise SystemExit("Aaj koi idea nahi bana. Agle run mein dobara try hoga.")
-
-    made, failed, art_failed, ideas_used, remaining = 0, 0, 0, 0, []
-    started = time.time()
-    budget = env_int("RUN_BUDGET_MIN", 25) * 60
-    for idea in pending:
-        idea.setdefault("done", [])
-        todo = [k for k in resolved if k not in idea["done"]]
-        if not todo:
-            continue
-        if ideas_used >= n_ideas or made >= max_products or time.time() - started > budget:
-            remaining.append(idea)
-            continue
-        ideas_used += 1
-        print(f"\n> {idea['slogan']}")
-        try:
-            art = designs.build_art(idea)
-        except Exception as e:
-            print(f"  art FAIL: {e}")
-            art_failed += 1
-            remaining.append(idea)
-            continue
-        if art is None:
-            print(f"  Image nahi mili. Is prompt se image banao aur designs_inbox/{idea['slug']}.png naam se rakho:\n  {idea['art_prompt']}")
-            remaining.append(idea)
-            continue
-        for key in todo:
-            if made >= max_products or time.time() - started > budget:
-                break
-            prod, res = resolved[key]
-            try:
-                row = make_product(idea, art, prod, res, niche, f)
-                log_row(row)
-                idea["done"].append(key)
-                made += row["status"] != "skipped_not_viable"
-                extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
-                print(f"  [{key}] {row['status']}{extra} | {row['note']}")
-            except Exception as e:
-                print(f"  [{key}] FAIL: {e}")
-                failed += 1
-        if [k for k in resolved if k not in idea["done"]]:
-            remaining.append(idea)
-    save_pending(remaining)
-    print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
-    if failed and not made:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()
+            
