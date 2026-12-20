@@ -178,7 +178,6 @@ def _upload_payload(payload):
 
 
 def upload_image(path):
-    """Upload with retries + smaller re-encode fallback on 'upload down'."""
     data = base64.b64encode(path.read_bytes()).decode()
     payload = {"file_name": path.name, "contents": data}
     last = "unknown"
@@ -192,7 +191,6 @@ def upload_image(path):
             if "401" in low or "403" in low or "404" in low:
                 raise
             if "upload down" in low or attempt == 3:
-                # chhota re-encode try karo
                 try:
                     img = Image.open(path).convert("RGBA")
                     img = img.resize((max(256, int(img.width * 0.55)), max(256, int(img.height * 0.55))), Image.LANCZOS)
@@ -482,7 +480,8 @@ def main():
                 row = make_product(idea, art, prod, res, niche, f)
                 log_row(row)
                 idea["done"].append(key)
-                made += row["status"] != "skipped_not_viable"
+                if row["status"] != "skipped_not_viable":
+                    made += 1
                 extra = f" ${row['price_min']}-{row['price_max']}, profit >= ${row['profit_min']}" if row.get("price_min") else ""
                 print(f"  [{key}] {row['status']}{extra} | {row['note']}")
             except Exception as e:
@@ -491,4 +490,15 @@ def main():
                     print(f"  [{key}] TRANSIENT upload down (agli run mein retry): {msg[:150]}")
                     remaining.append(idea)
                 else:
-          
+                    print(f"  [{key}] FAIL: {e}")
+                    failed += 1
+        if idea not in remaining and [k for k in resolved if k not in idea["done"]]:
+            remaining.append(idea)
+    save_pending(remaining)
+    print(f"\nKhatam: {made} product ban gaye, {failed} product fail, {art_failed} art fail, {len(remaining)} idea pending.")
+    if failed and not made:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
