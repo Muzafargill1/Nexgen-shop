@@ -1,6 +1,6 @@
 # Sales report 2026-12-20
 
-- Products: 54 (Etsy par published: 0)
+- Products: 60 (Etsy par published: 0)
 - Total orders (recent): 0
 - Etsy stats: nahi mile (ETSY_API_KEY/ETSY_SHOP_ID set karo)
 - Problems: 0 bade, 0 medium
