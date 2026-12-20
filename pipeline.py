@@ -1,5 +1,5 @@
 """Main automation: idea -> design -> Printify -> price -> (optional publish).
-Self-healing: upload retry, art fallback chain, trends/static fallback, duplicate slogan skip."""
+Self-healing: all-variants payload (no 8251), 6 upload retries, art fallback chain, duplicate skip."""
 import base64
 import csv
 import json
@@ -168,11 +168,11 @@ def static_ideas(n, niche):
 
 
 def upload_image(path):
-    """Printify upload: 6 retries with longer backoff, auth/shop errors par turant raise."""
+    """Printify upload: 6 retries with longer backoff, auth/shop errors turant raise."""
     data = base64.b64encode(path.read_bytes()).decode()
     payload = {"file_name": path.name, "contents": data}
     last = "unknown"
-    waits = [10, 20, 30, 45, 60, 90]  # seconds
+    waits = [10, 20, 30, 45, 60, 90]
     for attempt in range(6):
         try:
             res = common.printify("POST", "/uploads/images.json", json=payload)
@@ -183,12 +183,13 @@ def upload_image(path):
             last = str(e)
             low = last.lower()
             if "401" in low or "403" in low or "404" in low:
-                raise  # auth/shop error: retry bekaar
+                raise
         try:
             time.sleep(waits[attempt])
         except Exception:
             pass
     raise RuntimeError(f"image upload fail: {last}")
+
 
 def print_areas(variant_ids, images):
     placeholders = [
@@ -210,12 +211,13 @@ def shop_id():
     return common.shop_id()
 
 
-def create_product(idea, prod, res, images, provisional_price, include_all=False):
+def create_product(idea, prod, res, images, provisional_price, include_all=True):
+    """Default include_all=True: Printify requires ALL provider variants in print_areas.*.variant_ids."""
     price = int(round(provisional_price * 100))
     ids = list(res["variant_ids"])
+    all_ids = list(res.get("all_variant_ids") or ids)
+    wanted = set(ids)
     if include_all:
-        all_ids = list(res.get("all_variant_ids") or ids)
-        wanted = set(ids)
         variants = [{"id": v, "price": price, "is_enabled": v in wanted} for v in all_ids]
         area_ids = all_ids
     else:
@@ -242,31 +244,33 @@ def diagnose_mismatch(res):
     try:
         data = common.printify("GET", f"/catalog/blueprints/{res['blueprint_id']}/print_providers/{res['provider_id']}/variants.json")
         live = {v["id"] for v in data.get("variants", [])}
-        sent = set(res["variant_ids"])
-        print(f"  DIAGNOSE: blueprint {res['blueprint_id']} provider {res['provider_id']}: bheje {len(sent)} variant, "
+        sent = set(res.get("all_variant_ids") or res.get("variant_ids") or [])
+        print(f"  DIAGNOSE: blueprint {res['blueprint_id']} provider {res['provider_id']}: bheje {len(sent)}, "
               f"live {len(live)}, missing: {sorted(sent - live)[:8]}")
     except Exception as e:
         print(f"  DIAGNOSE fail: {e}")
 
 
 def create_with_recovery(idea, prod, res, images, price):
+    """4-tier recovery: all variants -> fresh catalog all -> subset -> alternate provider."""
     try:
-        return create_product(idea, prod, res, images, price)
+        return create_product(idea, prod, res, images, price, include_all=True)
     except RuntimeError as e:
         if not is_variant_mismatch(e):
             raise
         print("  variant mismatch (8251): catalog fresh la raha hoon")
+
     fresh = resolve(prod, use_cache=False)
     names = {v[0] for v in fresh["positions"].values()}
     imgs = {k: v for k, v in images.items() if k in names} or images
     try:
-        product = create_product(idea, prod, fresh, imgs, price)
+        product = create_product(idea, prod, fresh, imgs, price, include_all=True)
     except RuntimeError as e:
         if not is_variant_mismatch(e):
             raise
-        print("  phir mismatch: ab saare variants ke saath try")
+        print("  phir mismatch: subset variants ke saath try")
         try:
-            product = create_product(idea, prod, fresh, imgs, price, include_all=True)
+            product = create_product(idea, prod, fresh, imgs, price, include_all=False)
         except RuntimeError as e2:
             if not is_variant_mismatch(e2):
                 raise
@@ -278,7 +282,7 @@ def create_with_recovery(idea, prod, res, images, price):
                 raise e2
             names = {v[0] for v in alt["positions"].values()}
             imgs = {k: v for k, v in images.items() if k in names} or images
-            product = create_product(idea, prod, alt, imgs, price)
+            product = create_product(idea, prod, alt, imgs, price, include_all=True)
             fresh = alt
     res.clear()
     res.update(fresh)
@@ -347,8 +351,9 @@ def make_product(idea, art, prod, res, niche, f):
     viable = [d for d in decisions.values() if d["viable"]]
     if cost_known and decisions and not viable and len(shown) > 1:
         front_name = next(k for k in images if find_position([k], "front"))
+        area_ids = list(res.get("all_variant_ids") or res["variant_ids"])
         updated = common.printify("PUT", f"/shops/{shop_id()}/products/{pid}.json",
-                                  json={"print_areas": print_areas(res["variant_ids"], {front_name: images[front_name]})})
+                                  json={"print_areas": print_areas(area_ids, {front_name: images[front_name]})})
         product = updated if updated.get("variants") else common.printify("GET", f"/shops/{shop_id()}/products/{pid}.json")
         product.setdefault("id", pid)
         decisions, cost_known = analyze_variants(product["variants"], res, market, f)
@@ -361,7 +366,7 @@ def make_product(idea, art, prod, res, niche, f):
            "pin_title": idea.get("pin_title", ""), "pin_description": idea.get("pin_description", "")}
 
     if not cost_known:
-        row.update(status="draft_cost_unknown", note=note + "; Printify ne cost nahi di, price check nahi hua (provisional price)")
+        row.update(status="draft_cost_unknown", note=note + "; Printify ne cost nahi di, price check nahi hua")
         return row
     if not viable:
         reasons = sorted({d["reason"] for d in decisions.values() if d["reason"]})
@@ -402,7 +407,7 @@ def main():
             resolved[prod["key"]] = (prod, resolve(prod))
             r = resolved[prod["key"]][1]
             print(f"[{prod['key']}] blueprint {r['blueprint_id']} / provider {r['provider_id']} ({r['provider_title']}), "
-                  f"positions: {', '.join(r['positions'])}")
+                  f"positions: {', '.join(r['positions'])}, all_variants: {len(r.get('all_variant_ids') or [])}")
         except Exception as e:
             print(f"[{prod['key']}] SKIP: {e}")
     if not resolved:
@@ -448,7 +453,7 @@ def main():
             remaining.append(idea)
             continue
         if art is None:
-            print(f"  Image nahi mili. Is prompt se image banao aur designs_inbox/{idea['slug']}.png naam se rakho:\n  {idea['art_prompt']}")
+            print(f"  Image nahi mili. designs_inbox/{idea['slug']}.png rakho:\n  {idea['art_prompt']}")
             art_failed += 1
             remaining.append(idea)
             continue
