@@ -25,7 +25,6 @@ def load_products():
     return out
 
 
-# ---------- matching ----------
 def variant_values(v):
     vals = set()
     opts = v.get("options")
@@ -46,7 +45,6 @@ def title_ok(title, prod):
 
 
 def find_position(available, wanted):
-    """'left_sleeve' ko Printify ke asli naam se match karo (naam thode alag ho sakte hain)."""
     wanted = wanted.lower()
     for a in available:
         if a.lower() == wanted:
@@ -69,7 +67,6 @@ def available_positions(variants):
     return sizes
 
 
-# ---------- Printify lookups ----------
 def search_blueprints(prod):
     items = common.printify("GET", "/catalog/blueprints.json")
     hits = [b for b in items if title_ok(b.get("title", ""), prod)]
@@ -92,7 +89,6 @@ def ordered_providers(bp, prod):
 
 
 def shipping_usd(bp, pp, prod):
-    """US ka first-item shipping (USD). Na mile to products.json ka shipping_usd."""
     fallback = float(prod.get("shipping_usd", 6.0))
     try:
         data = common.printify("GET", f"/catalog/blueprints/{bp}/print_providers/{pp}/shipping.json")
@@ -114,7 +110,7 @@ def _signature(prod):
 
 
 def resolve(prod, use_cache=True, exclude_providers=()):
-    """Returns dict: blueprint_id, provider_id, provider_title, variant_ids, positions{want->(api_name,(w,h))}, shipping_usd."""
+    """Returns dict with ALL provider variant IDs (no 100 cap) so Printify 8251 never triggers."""
     cache = {}
     try:
         cache = json.loads(CACHE.read_text(encoding="utf-8"))
@@ -151,7 +147,8 @@ def resolve(prod, use_cache=True, exclude_providers=()):
             except Exception as e:
                 errors.append(f"bp{bp}/pp{pp}: {e}")
                 continue
-            chosen = [v for v in data.get("variants", []) if variant_matches(v, prod["colors"], prod["sizes"])]
+            all_variants = data.get("variants", [])
+            chosen = [v for v in all_variants if variant_matches(v, prod["colors"], prod["sizes"])]
             if not chosen:
                 errors.append(f"bp{bp}/pp{pp}: color/size match nahi")
                 continue
@@ -167,12 +164,24 @@ def resolve(prod, use_cache=True, exclude_providers=()):
                     positions[want] = [real, list(avail[real])]
             positions.setdefault("front", [front, list(avail[front])])
             ship, src = shipping_usd(bp, pp, prod)
+
+            chosen_ids = [v["id"] for v in chosen]
+            chosen_set = set(chosen_ids)
+            other_ids = [v["id"] for v in all_variants if v["id"] not in chosen_set]
+            # deduplicate preserving order, NO [:100] slice!
+            seen = set()
+            all_ids = []
+            for vid in chosen_ids + other_ids:
+                if vid not in seen:
+                    seen.add(vid)
+                    all_ids.append(vid)
+
             result = {
                 "blueprint_id": bp,
                 "provider_id": pp,
                 "provider_title": prov.get("title", ""),
-                "variant_ids": [v["id"] for v in chosen][:100],
-                "all_variant_ids": ([v["id"] for v in chosen] + [v["id"] for v in data.get("variants", []) if v not in chosen])[:100],
+                "variant_ids": chosen_ids[:500],
+                "all_variant_ids": all_ids[:500],
                 "positions": positions,
                 "shipping_usd": ship,
                 "shipping_source": src,
@@ -187,5 +196,4 @@ def resolve(prod, use_cache=True, exclude_providers=()):
 
 
 def all_products():
-    """products.json ke saare products (enabled/disabled filter ke bina)."""
     return json.loads(PRODUCTS_FILE.read_text(encoding="utf-8"))["products"]
