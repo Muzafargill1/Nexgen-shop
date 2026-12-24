@@ -31,25 +31,30 @@ def run(cmd, cwd=None):
 def preflight():
     token = common.env("PRINTIFY_TOKEN") or ""
     gem = common.env("GEMINI_API_KEY") or ""
+    grok = common.env("GROK_API_KEY") or common.env("XAI_API_KEY") or ""
     orkey = common.env("OPENROUTER_API_KEY") or ""
     say("== Secrets check ==")
     say(f"PRINTIFY_TOKEN    : {'set' if token else 'KHALI'} | lambai {len(token)} | shuruaat '{token[:3]}'")
+    say(f"GROK_API_KEY      : {'set' if grok else 'KHALI'} | lambai {len(grok)} | shuruaat '{grok[:5]}'")
     say(f"GEMINI_API_KEY    : {'set' if gem else 'KHALI'} | lambai {len(gem)} | shuruaat '{gem[:4]}'")
     say(f"OPENROUTER_API_KEY: {'set' if orkey else 'KHALI'} | lambai {len(orkey)} | shuruaat '{orkey[:4]}'")
-    say(f"AI text models    : {common.env('GEMINI_MODELS') or 'gemini-2.5-flash,gemini-3.5-flash-lite,gemini-3.8-flash'}")
-    say(f"AI image models   : {common.env('GEMINI_IMAGE_MODELS') or 'gemini-nano-banana-3,gemini-3-pro-image'}")
+    say(f"AI_ORDER          : {common.env('AI_ORDER') or 'grok,gemini,openrouter'}")
+    say(f"AI_SEARCH_ORDER   : {common.env('AI_SEARCH_ORDER') or 'grok,gemini,openrouter'}")
+    say(f"Grok text models  : {common.env('GROK_MODELS') or 'grok-4,grok-3,grok-3-mini,grok-2-latest'}")
+    say(f"Gemini text model : {common.env('GEMINI_MODEL') or 'gemini-3.5-flash-lite'}")
+    say(f"Image models      : {common.env('GEMINI_IMAGE_MODELS') or 'gemini-nano-banana-3,gemini-3-pro-image'}")
 
     problems, network_only = [], False
     if not token:
         problems.append("PRINTIFY_TOKEN khali hai. Secret ka naam bilkul PRINTIFY_TOKEN hona chahiye (Repository secrets mein).")
-    if not gem and not orkey:
-        say("Dhyan: GEMINI_API_KEY aur OPENROUTER_API_KEY dono khali hain -> offline idea/SEO fallback use hoga, run nahi rukega.")
-    elif not gem:
-        say("Dhyan: GEMINI_API_KEY khali hai, OPENROUTER_API_KEY use hoga.")
-    elif not orkey:
-        say("Dhyan: OPENROUTER_API_KEY khali hai, sirf Gemini use hoga.")
+    if not gem and not grok and not orkey:
+        say("Dhyan: GROK_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY teeno khali hain -> offline fallback use hoga, run nahi rukega.")
+    elif not grok:
+        say("Dhyan: GROK_API_KEY khali hai -> Gemini/OpenRouter use hoga.")
     if gem and not gem.startswith("AIza"):
         say("Dhyan: Gemini key aam taur par 'AIza' se shuru hoti hai. Agar Gemini fail ho to OpenRouter automatic chal jayega.")
+    if grok and not grok.startswith("xai-"):
+        say("Dhyan: Grok key aam taur par 'xai-' se shuru hoti hai (console.x.ai se). Agar Grok fail ho to next provider chalega.")
     if token:
         if not token.startswith("eyJ") or len(token) < 150:
             say("Dhyan: Printify token lamba hota hai (200+ akshar) aur 'eyJ' se shuru hota hai. "
