@@ -1,4 +1,4 @@
-"""Shared helpers: settings, Printify API, Gemini+OpenRouter AI (auto fallback), Etsy API."""
+"""Shared helpers: settings, Printify API, Grok+Gemini+OpenRouter AI (auto fallback), Etsy API."""
 import json
 import os
 import re
@@ -14,6 +14,7 @@ load_dotenv(Path(__file__).parent / "settings.env")
 ROOT = Path(__file__).parent
 PRINTIFY_BASE = "https://api.printify.com/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GROK_BASE = "https://api.x.ai/v1/chat/completions"
 OPENROUTER_BASE = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
@@ -50,7 +51,7 @@ def env_bool(name, default=False):
 def _clean_token(tok):
     tok = str(tok or "").strip()
     tok = re.sub(r"^bearer\s+", "", tok, flags=re.I).strip("\"' \n\r\t")
-    return re.sub(r"\s+", "", tok)  # beech ki spaces/newlines bhi hata do
+    return re.sub(r"\s+", "", tok)
 
 
 def _printify_tokens():
@@ -126,7 +127,6 @@ def printify(method, path, **kwargs):
         text = r.text if isinstance(r.text, str) else ""
         low = text.lower()
 
-        # 401: token rotate ya OAuth refresh
         if r.status_code == 401:
             last = f"401: {text[:300]}"
             if token_idx + 1 < len(tokens):
@@ -204,7 +204,7 @@ def format_shops(shops):
     )
 
 
-# ---------- AI: Gemini + OpenRouter automatic fallback ----------
+# ---------- AI ----------
 def extract_json(text):
     text = re.sub(r"^```(?:json)?|```$", "", str(text).strip(), flags=re.M).strip()
     try:
@@ -220,8 +220,101 @@ class GeminiUnavailable(RuntimeError):
     pass
 
 
+_GROK = {"dead": ""}
 _GEMINI = {"dead": ""}
 _OPENROUTER = {"dead": ""}
+
+
+def _grok_key():
+    return _clean_token(env("GROK_API_KEY") or env("XAI_API_KEY") or "")
+
+
+def _grok(prompt, as_json, search=False):
+    if _GROK["dead"]:
+        raise GeminiUnavailable(f"Grok is run mein band: {_GROK['dead']}")
+    api_key = _grok_key()
+    if not api_key:
+        raise GeminiUnavailable("GROK_API_KEY / XAI_API_KEY set nahi hai")
+
+    raw_models = env("GROK_MODELS") or env("GROK_MODEL") or "grok-4,grok-3,grok-3-mini,grok-2-latest"
+    models = [m.strip() for m in str(raw_models).split(",") if m.strip()]
+    if not models:
+        models = ["grok-3", "grok-3-mini", "grok-2-latest"]
+
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    user_prompt = prompt
+    if search:
+        user_prompt += ("\n\n(Use LIVE SEARCH on X/Twitter + web + news to base your answer on the very latest "
+                        "Etsy/Pinterest/X trends, current season, and today's market pricing.)")
+
+    last = "unknown"
+    for model in models:
+        search_enabled = bool(search)
+        for attempt in range(2):
+            body = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": "You are a precise Etsy print-on-demand strategist. Return only valid JSON when asked for JSON."},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.7,
+            }
+            if search_enabled:
+                body["search_parameters"] = {
+                    "mode": "on",
+                    "return_citations": False,
+                    "max_search_results": 15,
+                    "sources": [{"type": "web"}, {"type": "news"}, {"type": "x"}],
+                }
+            try:
+                r = requests.post(GROK_BASE, headers=headers, json=body, timeout=150)
+            except requests.RequestException as e:
+                last = f"{model} network: {e}"
+                time.sleep(6 * (attempt + 1))
+                continue
+
+            if r.status_code == 400 and search_enabled:
+                last = f"{model} 400 (search unsupported) -> retry without"
+                search_enabled = False
+                continue
+            if r.status_code in (401, 403):
+                _GROK["dead"] = "auth fail"
+                raise GeminiUnavailable(f"Grok {r.status_code}: {r.text[:200]}")
+            if r.status_code == 404:
+                last = f"{model} 404 model not found"
+                break
+            if r.status_code == 429:
+                last = f"{model} 429: {r.text[:150]}"
+                time.sleep(10 * (attempt + 1))
+                continue
+            if r.status_code >= 500:
+                last = f"{model} {r.status_code}: {r.text[:150]}"
+                time.sleep(6 * (attempt + 1))
+                continue
+            if r.status_code >= 400:
+                last = f"{model} {r.status_code}: {r.text[:200]}"
+                break
+
+            try:
+                data = r.json()
+                text = data["choices"][0]["message"]["content"]
+                if isinstance(text, list):
+                    text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+            except Exception as e:
+                last = f"{model} bad response: {e}"
+                continue
+
+            if as_json:
+                try:
+                    return extract_json(text)
+                except Exception as e:
+                    last = f"{model} JSON parse fail: {e}"
+                    continue
+            return str(text).strip()
+
+    if "429" in last:
+        _GROK["dead"] = "rate limit/quota"
+    raise GeminiUnavailable(f"Grok available nahi: {last}")
 
 
 def _gemini_google(prompt, as_json, search=False):
@@ -232,7 +325,6 @@ def _gemini_google(prompt, as_json, search=False):
         _GEMINI["dead"] = "GEMINI_API_KEY khali hai"
         raise GeminiUnavailable("GEMINI_API_KEY khali hai")
 
-    # Primary/fallback wahi rakhe jo tests aur settings.env expect karte hain
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
     fallback = env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
     extra_raw = env("GEMINI_MODELS") or "gemini-2.5-flash,gemini-3.8-flash"
@@ -248,7 +340,6 @@ def _gemini_google(prompt, as_json, search=False):
     started, last_error = time.time(), "unknown error"
 
     for m_idx, model in enumerate(models):
-        # primary/fallback: 3 attempts; extra models: 1-2 attempts
         tries = 3 if m_idx < 2 else 2
         model_dead = False
         for attempt in range(tries):
@@ -259,7 +350,6 @@ def _gemini_google(prompt, as_json, search=False):
                 body["tools"] = [{"google_search": {}}]
             elif as_json:
                 body["generationConfig"] = {"responseMimeType": "application/json"}
-            # Note: temperature/top_p/top_k jaan bujh kar nahi bheje jaate
             try:
                 r = requests.post(f"{GEMINI_BASE}/{model}:generateContent", headers=headers, json=body, timeout=120)
             except requests.RequestException as e:
@@ -427,18 +517,29 @@ def _openrouter(prompt, as_json, search=False):
     raise GeminiUnavailable(f"OpenRouter available nahi: {last}")
 
 
+def _ai_order(search=False):
+    if search:
+        raw = env("AI_SEARCH_ORDER") or "grok,gemini,openrouter"
+    else:
+        raw = env("AI_ORDER") or "grok,gemini,openrouter"
+    return [p.strip().lower() for p in str(raw).split(",") if p.strip()]
+
+
 def _gemini(prompt, as_json, search=False):
     errors = []
-    try:
-        return _gemini_google(prompt, as_json, search)
-    except Exception as e:
-        errors.append(f"gemini: {str(e)[:140]}")
-        if env("OPENROUTER_API_KEY"):
-            print(f"[ai] Gemini fail ({str(e)[:80]}) -> OpenRouter try")
-    try:
-        return _openrouter(prompt, as_json, search)
-    except Exception as e:
-        errors.append(f"openrouter: {str(e)[:140]}")
+    for provider in _ai_order(search):
+        try:
+            if provider == "grok":
+                return _grok(prompt, as_json, search)
+            if provider == "gemini":
+                return _gemini_google(prompt, as_json, search)
+            if provider == "openrouter":
+                return _openrouter(prompt, as_json, search)
+        except Exception as e:
+            msg = str(e)
+            errors.append(f"{provider}: {msg[:140]}")
+            if "set nahi hai" not in msg and "khali hai" not in msg:
+                print(f"[ai] {provider} fail ({msg[:70]}) -> next")
     raise GeminiUnavailable(" | ".join(errors))
 
 
